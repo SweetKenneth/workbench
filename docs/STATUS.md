@@ -70,6 +70,14 @@ What "tested" used as stand-ins, everywhere below: the **model** was a scripted 
 | Storage bucket files, edge function deploys and secrets | Requires backend implementation | moved by hand for now |
 | FAILSAFE v2 as a drop-in for every Lovable Cloud app (auth users, storage) | Planned only | next session |
 
+## Server install
+
+| Feature | Status | Evidence |
+| --- | --- | --- |
+| One-command Ubuntu install (`scripts/server-bootstrap.sh`): own user, own Node.js, both agent CLIs, PostgreSQL 17 client, build, passphrase | Connected and tested | full runs on a clean Ubuntu 24.04 user, including a rerun over an existing install and an install onto a separate disk path (`WB_HOME`); shellcheck clean |
+| Always-on service with memory, CPU and disk-priority limits and hidden paths (`/opt`, `/srv`, other disks, other homes) | Partly tested | generated unit passes `systemd-analyze verify`; the service command ran and answered sign-in and status. This sandbox has no systemd, so the limits themselves take effect on the first real server |
+| Tailscale install, HTTPS publishing, fallback to the private Tailscale address | Requires your server | needs a real tailnet sign-in |
+
 ## Not built in this pass
 
 | Item | Status |

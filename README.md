@@ -29,7 +29,9 @@ It runs on a machine you own and uses the Claude and ChatGPT subscriptions you a
 
 ## Quick start
 
-On the always-on machine that will run it (a Mac mini or a Linux box):
+**On a cloud server (recommended):** one command sets up everything on Ubuntu, including a server that already runs other jobs. See [docs/SERVER.md](docs/SERVER.md).
+
+**On a Mac mini or a Linux box you manage yourself:**
 
 ```bash
 git clone <this repository> workbench && cd workbench
@@ -55,6 +57,7 @@ Every feature is labelled in [docs/STATUS.md](docs/STATUS.md) as connected and t
 
 ## Documentation
 
+- [docs/SERVER.md](docs/SERVER.md): one-command install on an Ubuntu cloud server, shared safely with other jobs
 - [docs/SETUP.md](docs/SETUP.md): running it on a persistent machine, Tailscale, the iPhone home screen, agent sign-in
 - [docs/SECURITY.md](docs/SECURITY.md): threat model and every control in place
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how the pieces fit, and where planner and builder agents plug in later

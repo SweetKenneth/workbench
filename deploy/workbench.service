@@ -1,4 +1,5 @@
 # Linux (systemd): runs the workspace as a dedicated, unprivileged user.
+# On Ubuntu, prefer scripts/server-bootstrap.sh (docs/SERVER.md): it writes a fuller unit with resource limits.
 #   sudo useradd --create-home --shell /bin/bash workbench
 #   (clone the repository into /home/workbench/workbench as that user, run scripts/setup.sh)
 #   sudo cp deploy/workbench.service /etc/systemd/system/
