@@ -10,6 +10,8 @@ export function Database() {
   const [info, setInfo] = useState<any>(null);
   const [form, setForm] = useState({ url: '', serviceKey: '', dbUrl: '' });
   const [uploading, setUploading] = useState(false);
+  const [link, setLink] = useState('');
+  const [fetching, setFetching] = useState(false);
   const [job, setJob] = useState<{ label: string; log: string[]; status: string } | null>(null);
   const [verify, setVerify] = useState<any[] | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -56,6 +58,24 @@ export function Database() {
     }
   }
 
+  async function fetchLink() {
+    if (!link.trim()) return;
+    setFetching(true);
+    const label = 'Download to the server';
+    try {
+      const { jobId } = await post(`/api/v1/projects/${projectId}/database/sources/from-link`, { url: link.trim() });
+      setLink('');
+      setJob({ label, log: [], status: 'running' });
+      const result = await pollJob(jobId, (current) => setJob({ label, log: current.log.slice(-30), status: current.status }));
+      notify(result.status === 'succeeded' ? 'Backup downloaded and checked' : `Download failed: ${result.error}`, result.status === 'succeeded' ? 'success' : 'error');
+      await load();
+    } catch (error) {
+      notify((error as Error).message, 'error');
+    } finally {
+      setFetching(false);
+    }
+  }
+
   const step = (name: string, label: string, sourceId: string | null) =>
     ask({
       title: label,
@@ -99,15 +119,19 @@ export function Database() {
 
       <section className="ship-step">
         <h3><Icon name="upload" size={16} /> Backups to bring over</h3>
-        <p className="muted small">Upload Lovable's database export (a pg_dump file from Database → Settings → Export data) or a FAILSAFE recovery set (.zip). Files stay on the dev machine.</p>
+        <p className="muted small">Lovable's database export (a pg_dump file from Database → Settings → Export data) or a FAILSAFE recovery set (.zip). For big files, paste the download link: the server fetches it directly, so nothing large goes through your phone. Files stay on the server.</p>
+        <label className="field"><span>Download link</span><input value={link} placeholder="https://… (copy the export's download link)" onChange={(e) => setLink(e.target.value)} autoCapitalize="off" autoCorrect="off" inputMode="url" /></label>
         <input ref={fileInput} type="file" hidden onChange={(e) => { const file = e.target.files?.[0]; if (file) void upload(file); e.target.value = ''; }} />
-        <div className="row-actions"><button className="btn" disabled={uploading} onClick={() => fileInput.current?.click()}>{uploading ? 'Uploading…' : 'Upload backup'}</button></div>
+        <div className="row-actions">
+          <button className="btn primary" disabled={fetching || !link.trim()} onClick={() => void fetchLink()}>{fetching ? 'Downloading…' : 'Download to server'}</button>
+          <button className="btn" disabled={uploading} onClick={() => fileInput.current?.click()}>{uploading ? 'Uploading…' : 'Upload a file instead'}</button>
+        </div>
         <ul className="source-list">
           {info.sources.map((source: any) => (
             <li key={source.id}>
               <div className="source-head">
                 <strong>{source.filename}</strong>
-                <span className="muted small">{source.kind === 'pgdump' ? 'Lovable export (pg_dump)' : source.kind === 'failsafe' ? 'FAILSAFE recovery set' : source.kind === 'failsafe-plan' ? 'FAILSAFE download plan' : source.kind}, {(source.bytes / 1048576).toFixed(1)} MB</span>
+                <span className="muted small">{source.kind === 'pgdump' ? 'Lovable export (pg_dump)' : source.kind === 'failsafe' ? 'FAILSAFE recovery set' : source.kind === 'failsafe-plan' ? 'FAILSAFE download plan' : source.kind}, {source.bytes >= 1073741824 ? `${(source.bytes / 1073741824).toFixed(2)} GB` : `${(source.bytes / 1048576).toFixed(1)} MB`}</span>
               </div>
               {source.inspection && (
                 <div className={`inspection ${source.inspection.ok ? 'ok' : 'bad'}`}>

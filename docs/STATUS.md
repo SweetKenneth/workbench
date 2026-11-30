@@ -70,6 +70,8 @@ What "tested" used as stand-ins, everywhere below: the **model** was a scripted 
 | Storage bucket files, edge function deploys and secrets | Requires backend implementation | moved by hand for now |
 | FAILSAFE v2 as a drop-in for every Lovable Cloud app (auth users, storage) | Planned only | next session |
 
+| Big backups: "Download to server" from a link, 20 GB limit, disk-space guard, hours-long restores | Connected and tested (local stand-in for the storage host) | `download-link.mjs`: redirects followed, private and tailnet addresses refused (also after a redirect), expired link explained, cut-off transfer refused and cleaned up, signed part of the link never logged; a 3 GB download took 10 s with 122 MB peak memory |
+
 ## Server install
 
 | Feature | Status | Evidence |

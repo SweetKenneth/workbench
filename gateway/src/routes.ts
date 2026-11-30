@@ -18,7 +18,7 @@ import { assertProjectId, getProject, importRepository, listProjects, projectDir
 import { activeRun, EFFORTS, listRuns, startRun, stopRun, type Agent, type RunMode } from './runs.js';
 import { closePreviewProxy, ensurePreviewProxy, previewOrigin, previewProxyPort } from './preview-proxy.js';
 import { createVercelProject, deployFromGit, getDeployment, getVercelProject, githubRepoId, listDeployments, listVercelProjects, vercelToken } from './vercel.js';
-import { databaseInfo, deleteSource, planStep, runStep, setTarget, uploadSource, verifyRows } from './database.js';
+import { databaseInfo, deleteSource, downloadSource, planStep, runStep, setTarget, uploadSource, verifyRows } from './database.js';
 import { governanceInfo } from './governance.js';
 import { deleteSecret, secretInfo, setSecret } from './secrets.js';
 import { HttpError, readJson, readJsonFile, sendJson, str, writeJsonFile } from './util.js';
@@ -509,6 +509,18 @@ route('POST', '/api/v1/projects/:id/database/sources', async (ctx) => {
   audit({ action: 'database.upload', projectId: id, outcome: 'ok', detail: { sourceId: source.id, kind: source.kind, bytes: source.bytes, sha256: source.sha256 } });
   return { source };
 }, true);
+route('POST', '/api/v1/projects/:id/database/sources/from-link', async (ctx) => {
+  const id = pid(ctx);
+  const body = await readJson(ctx.req);
+  const url = str(body.url, 'url', { max: 8000 });
+  const host = (() => { try { return new URL(url).hostname; } catch { return null; } })();
+  const job = startJob('database-download', id, async (log) => {
+    const { source } = await downloadSource(id, url, log);
+    audit({ action: 'database.download', projectId: id, outcome: 'ok', detail: { host, sourceId: source.id, kind: source.kind, bytes: source.bytes, sha256: source.sha256 } });
+    return { sourceId: source.id, kind: source.kind, bytes: source.bytes };
+  }, { exclusiveKey: `database:${id}`, detail: { host } });
+  return { jobId: job.id };
+});
 route('DELETE', '/api/v1/projects/:id/database/sources/:source', (ctx) => {
   deleteSource(pid(ctx), ctx.params.source);
   return { deleted: true };

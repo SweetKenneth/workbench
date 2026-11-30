@@ -45,3 +45,7 @@ node scripts/test/e2e-database.mjs <projectId> /tmp/wbtest/db   # needs the fixt
 ## Not covered by automated tests
 
 A real subscription run on either agent, real GitHub and Vercel calls, a real Lovable export file, a physical iPhone, and the editor and keyboard shortcuts in the UI. docs/STATUS.md marks each of these.
+
+## Download-link test
+
+`node scripts/test/download-link.mjs /tmp/wbtest/db/lovable-export.backup` (after `npm run build` in `gateway/`). Serves the fixture from a local stand-in storage host and checks redirects, blocked private addresses, expired links, cut-off transfers, hashing and recognition of the Lovable export. `WORKBENCH_TEST_ALLOW_LOCAL_LINKS=1` is set by the test only, to allow `http://127.0.0.1`.

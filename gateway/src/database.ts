@@ -8,6 +8,10 @@
  *    schema from the repository's supabase/migrations, rows through FAILSAFE's own
  *    restore.mjs, which verifies every file before writing.
  *
+ * Backups arrive by upload or by a download link the server fetches itself (large
+ * exports never have to pass through a phone). Either way the file is hashed as it
+ * streams to disk and refused if the disk would run low.
+ *
  * Nothing here runs on its own. Every write to a database is a job behind an
  * explicit approval whose phrase names the target project, every step is
  * audited, and credentials are stored encrypted and passed to tools through the
@@ -15,7 +19,9 @@
  */
 
 import crypto from 'node:crypto';
+import dns from 'node:dns/promises';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import type { IncomingMessage } from 'node:http';
 import { config } from './config.js';
@@ -101,8 +107,39 @@ export function setTarget(projectId: string, input: { url?: string; serviceKey?:
 
 /* ------------------------------------------------------------------ uploads */
 
-export async function uploadSource(projectId: string, req: IncomingMessage, filenameHeader: string): Promise<DbSource> {
-  const filename = path.basename(filenameHeader || 'upload.bin').replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 120) || 'upload.bin';
+const GB = 1024 * 1024 * 1024;
+
+function freeBytes(dir: string): number {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const stats = fs.statfsSync(dir);
+  return stats.bavail * stats.bsize;
+}
+
+/** Refuse before writing when the file would leave less than 2 GB free (5 GB when the size is unknown). */
+function assertRoom(projectId: string, expected: number | null) {
+  const free = freeBytes(sourcesDir(projectId));
+  const needed = expected !== null ? expected + 2 * GB : 5 * GB;
+  if (free < needed) {
+    throw new HttpError(507, `Not enough disk space: ${(free / GB).toFixed(1)} GB free, ${(needed / GB).toFixed(1)} GB needed. Delete old backups here or grow the Volume.`, 'no_space');
+  }
+}
+
+function cleanFilename(raw: string) {
+  return path.basename(raw || 'upload.bin').replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 120) || 'upload.bin';
+}
+
+async function storeSource(
+  projectId: string,
+  chunks: AsyncIterable<Uint8Array>,
+  rawFilename: string,
+  expected: number | null,
+  progress?: (bytes: number) => void,
+): Promise<DbSource> {
+  const filename = cleanFilename(rawFilename);
+  if (expected !== null && expected > config.maxUploadBytes) {
+    throw new HttpError(413, `File is larger than ${Math.round(config.maxUploadBytes / 1048576)} MB (WORKBENCH_MAX_UPLOAD_MB)`, 'too_large');
+  }
+  assertRoom(projectId, expected);
   const id = newId('src');
   const dir = path.join(sourcesDir(projectId), id);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -110,18 +147,29 @@ export async function uploadSource(projectId: string, req: IncomingMessage, file
   const out = fs.createWriteStream(target, { mode: 0o600 });
   const hash = crypto.createHash('sha256');
   let bytes = 0;
+  let checkedAt = 0;
   try {
-    for await (const chunk of req) {
-      bytes += (chunk as Buffer).length;
-      if (bytes > config.maxUploadBytes) throw new HttpError(413, `Upload is larger than ${Math.round(config.maxUploadBytes / 1048576)} MB`, 'too_large');
-      hash.update(chunk as Buffer);
-      if (!out.write(chunk)) await new Promise<void>((resolve) => out.once('drain', () => resolve()));
+    for await (const chunk of chunks) {
+      const buffer = Buffer.from(chunk);
+      bytes += buffer.length;
+      if (bytes > config.maxUploadBytes) throw new HttpError(413, `File is larger than ${Math.round(config.maxUploadBytes / 1048576)} MB (WORKBENCH_MAX_UPLOAD_MB)`, 'too_large');
+      if (bytes - checkedAt > 256 * 1024 * 1024) {
+        checkedAt = bytes;
+        if (freeBytes(dir) < GB) throw new HttpError(507, 'Stopped: the disk is down to 1 GB free. Nothing was kept.', 'no_space');
+        progress?.(bytes);
+      }
+      hash.update(buffer);
+      if (!out.write(buffer)) await new Promise<void>((resolve) => out.once('drain', () => resolve()));
     }
     await new Promise<void>((resolve, reject) => out.end((error?: Error | null) => (error ? reject(error) : resolve())));
   } catch (error) {
     out.destroy();
     fs.rmSync(dir, { recursive: true, force: true });
     throw error;
+  }
+  if (expected !== null && bytes !== expected) {
+    fs.rmSync(dir, { recursive: true, force: true });
+    throw new HttpError(502, `Transfer ended early: got ${bytes} of ${expected} bytes. Nothing was kept.`, 'incomplete');
   }
   const head = Buffer.alloc(8);
   const fd = fs.openSync(target, 'r');
@@ -136,6 +184,98 @@ export async function uploadSource(projectId: string, req: IncomingMessage, file
   if (source.kind === 'failsafe' && (source.inspection as { plan?: boolean })?.plan) source.kind = 'failsafe-plan';
   saveSources(projectId, [...listSources(projectId), source]);
   return source;
+}
+
+export async function uploadSource(projectId: string, req: IncomingMessage, filenameHeader: string): Promise<DbSource> {
+  const length = Number(req.headers['content-length']);
+  return storeSource(projectId, req, filenameHeader, Number.isFinite(length) && length > 0 ? length : null);
+}
+
+/* ------------------------------------------------------------ download links */
+
+/** Addresses the server must never fetch from: itself, its private networks and the tailnet. */
+export function isBlockedAddress(address: string): boolean {
+  if (net.isIPv4(address)) {
+    const [a, b] = address.split('.').map(Number);
+    return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31)
+      || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || a >= 224;
+  }
+  const lower = address.toLowerCase();
+  if (lower.startsWith('::ffff:')) return isBlockedAddress(lower.slice(7));
+  return lower === '::' || lower === '::1' || lower.startsWith('fc') || lower.startsWith('fd') || lower.startsWith('fe80') || lower.startsWith('ff');
+}
+
+async function assertPublicUrl(raw: string): Promise<URL> {
+  let url: URL;
+  try {
+    url = new URL(raw.trim());
+  } catch {
+    throw new HttpError(400, 'That is not a valid link.', 'invalid');
+  }
+  // Test hook only (scripts/test): lets the test suite serve files from 127.0.0.1 over http.
+  if (process.env.WORKBENCH_TEST_ALLOW_LOCAL_LINKS === '1' && url.protocol === 'http:' && url.hostname === '127.0.0.1') return url;
+  if (url.protocol !== 'https:') throw new HttpError(400, 'Only https:// links are accepted.', 'invalid');
+  if (url.username || url.password) throw new HttpError(400, 'Links with a username or password are not accepted.', 'invalid');
+  const host = url.hostname.replace(/^\[|\]$/g, '');
+  const addresses = net.isIP(host) ? [host] : (await dns.lookup(host, { all: true, verbatim: true })).map((entry) => entry.address);
+  if (!addresses.length || addresses.some(isBlockedAddress)) throw new HttpError(400, 'That link points at a private address, which the server will not fetch.', 'blocked');
+  return url;
+}
+
+function filenameFrom(response: Response, url: URL) {
+  const disposition = response.headers.get('content-disposition') ?? '';
+  const star = /filename\*=(?:UTF-8'')?([^;]+)/i.exec(disposition);
+  const plain = /filename="?([^";]+)"?/i.exec(disposition);
+  const fromHeader = star ? decodeURIComponent(star[1].trim()) : plain?.[1];
+  return fromHeader || decodeURIComponent(url.pathname.split('/').pop() || '') || 'download.bin';
+}
+
+function describeNetError(error: unknown): string {
+  const cause = (error as { cause?: { code?: string; message?: string } })?.cause;
+  return cause?.code || cause?.message || (error instanceof Error ? error.message : String(error));
+}
+
+/** Turns a mid-transfer network failure into a plain message (storeSource removes the partial file). */
+async function* guardStream(chunks: AsyncIterable<Uint8Array>): AsyncIterable<Uint8Array> {
+  try {
+    yield* chunks;
+  } catch (error) {
+    if (error instanceof HttpError) throw error;
+    throw new HttpError(502, `The download was cut off (${describeNetError(error)}). Nothing was kept; try the link again.`, 'download_failed');
+  }
+}
+
+/** Fetches a backup from a public https link straight onto the server (runs as a job). */
+export async function downloadSource(projectId: string, rawUrl: string, log: (line: string) => void): Promise<{ source: DbSource }> {
+  let url = await assertPublicUrl(rawUrl);
+  let response: Response | null = null;
+  for (let hop = 0; hop <= 5; hop += 1) {
+    response = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(config.restoreMaxMinutes * 60_000) }).catch((error) => {
+      throw new HttpError(502, `Could not reach ${url.hostname}: ${describeNetError(error)}. Nothing was kept.`, 'download_failed');
+    });
+    if (response.status >= 300 && response.status < 400 && response.headers.get('location')) {
+      url = await assertPublicUrl(new URL(response.headers.get('location')!, url).toString());
+      continue;
+    }
+    break;
+  }
+  if (!response || !response.ok || !response.body) {
+    const status = response?.status ?? 0;
+    const hint = status === 400 || status === 401 || status === 403 ? ' The link may have expired: copy a fresh one and try again.' : '';
+    throw new HttpError(502, `The link answered ${status || 'with nothing'}.${hint}`, 'download_failed');
+  }
+  const length = Number(response.headers.get('content-length'));
+  const expected = Number.isFinite(length) && length > 0 ? length : null;
+  const filename = filenameFrom(response, url);
+  log(`Downloading ${filename}${expected ? ` (${(expected / GB).toFixed(2)} GB)` : ''} from ${url.hostname}…`);
+  const started = Date.now();
+  const source = await storeSource(projectId, guardStream(response.body as unknown as AsyncIterable<Uint8Array>), filename, expected, (bytes) => {
+    const seconds = Math.max(1, (Date.now() - started) / 1000);
+    const share = expected ? ` (${Math.round((bytes / expected) * 100)}%)` : '';
+    log(`${(bytes / GB).toFixed(2)} GB${share}, ${(bytes / 1048576 / seconds).toFixed(0)} MB/s`);
+  });
+  log(`Saved and checked: ${source.filename}, ${(source.bytes / GB).toFixed(2)} GB, sha256 ${source.sha256.slice(0, 12)}…`);
+  return { source };
 }
 
 function sourceFile(projectId: string, source: DbSource) {
@@ -169,7 +309,7 @@ async function inspect(projectId: string, source: DbSource): Promise<Record<stri
   if (source.kind === 'pgdump') {
     const pgRestore = await which('pg_restore');
     if (!pgRestore) return { ok: false, error: 'pg_restore is not installed on this machine (install PostgreSQL client tools 15 or newer).' };
-    const listed = await run('pg_restore', ['--list', file], { timeoutMs: 120_000 });
+    const listed = await run('pg_restore', ['--list', file], { timeoutMs: 10 * 60_000 });
     if (listed.code !== 0) return { ok: false, error: lastLines(listed.stderr, 4) };
     const entries = listed.stdout.split('\n').filter((line) => line && !line.startsWith(';'));
     const tableData = entries.filter((line) => / TABLE DATA /.test(line));
@@ -320,7 +460,7 @@ export async function runStep(projectId: string, step: string, sourceId: string 
     const files = fs.readdirSync(dir).filter((name) => name.endsWith('.sql')).sort();
     const args = ['-v', 'ON_ERROR_STOP=1', '--single-transaction', '-q', ...files.flatMap((name) => ['-f', path.join(dir, name)])];
     log(`Applying ${files.length} migration(s) to ${ref}…`);
-    const result = await run('psql', args, { env: pgEnv(dbUrl), timeoutMs: 15 * 60_000, onLine: (line) => line.trim() && log(line) });
+    const result = await run('psql', args, { env: pgEnv(dbUrl), timeoutMs: 60 * 60_000, onLine: (line) => line.trim() && log(line) });
     if (result.code !== 0) throw new Error(`psql failed: ${lastLines(result.stderr, 6)}`);
     log('Migrations applied. If you later use the Supabase CLI, mark them applied with `supabase migration repair --status applied`.');
     return { applied: files.length };
@@ -338,17 +478,17 @@ export async function runStep(projectId: string, step: string, sourceId: string 
       log('Pass 1: auth users and identities…');
       // An explicit restore list keeps users ahead of identities (pg_dump stores them alphabetically,
       // which would load identities first and break their foreign key)
-      const listed = await run('pg_restore', ['--list', file], { timeoutMs: 120_000 });
+      const listed = await run('pg_restore', ['--list', file], { timeoutMs: 10 * 60_000 });
       const lines = listed.stdout.split('\n');
       const pick = (table: string) => lines.filter((line) => new RegExp(` TABLE DATA auth ${table} `).test(line));
       const listFile = path.join(path.dirname(file), 'auth-users.list');
       fs.writeFileSync(listFile, [...pick('users'), ...pick('identities')].join('\n') + '\n', { mode: 0o600 });
-      const first = await run('pg_restore', [...base, '--data-only', '-L', listFile, file], { env, timeoutMs: 30 * 60_000, onLine: (line) => line.trim() && log(line) });
+      const first = await run('pg_restore', [...base, '--data-only', '-L', listFile, file], { env, timeoutMs: config.restoreMaxMinutes * 60_000, onLine: (line) => line.trim() && log(line) });
       if (first.code !== 0) throw new Error(`pg_restore (auth users) failed and was rolled back: ${lastLines(first.stderr, 8)}`);
       log('Auth users restored.');
     }
     log('Pass 2: public schema and rows…');
-    const second = await run('pg_restore', [...base, '--schema=public', file], { env, timeoutMs: 60 * 60_000, onLine: (line) => line.trim() && log(line) });
+    const second = await run('pg_restore', [...base, '--schema=public', file], { env, timeoutMs: config.restoreMaxMinutes * 60_000, onLine: (line) => line.trim() && log(line) });
     if (second.code !== 0) {
       throw new Error(`pg_restore (public) failed and was rolled back${info?.hasAuthUsers ? ' (auth users from pass 1 stay restored)' : ''}: ${lastLines(second.stderr, 8)}`);
     }
@@ -370,7 +510,7 @@ export async function runStep(projectId: string, step: string, sourceId: string 
     const dry = await run(process.execPath, [script, '--dry-run'], { cwd: path.dirname(script), env, timeoutMs: 10 * 60_000, onLine: (line) => line.trim() && log(line) });
     if (dry.code !== 0) throw new Error(`FAILSAFE dry run failed: ${lastLines(dry.stderr || dry.stdout, 8)}`);
     log(`FAILSAFE restore into ${ref}…`);
-    const real = await run(process.execPath, [script], { cwd: path.dirname(script), env, timeoutMs: 60 * 60_000, onLine: (line) => line.trim() && log(line) });
+    const real = await run(process.execPath, [script], { cwd: path.dirname(script), env, timeoutMs: config.restoreMaxMinutes * 60_000, onLine: (line) => line.trim() && log(line) });
     if (real.code !== 0) throw new Error(`FAILSAFE restore failed: ${lastLines(real.stderr || real.stdout, 8)}`);
     return { restored: true, output: lastLines(real.stdout, 12) };
   }

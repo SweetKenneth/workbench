@@ -15,10 +15,16 @@ Lovable Cloud does not hand out the service role key, so tools that read the dat
 The export is a `pg_dump` file. In the Database panel:
 
 1. Save the target (URL, service role key, connection string).
-2. Upload the export. The panel reads it with `pg_restore --list` and shows the tables per schema and whether auth users are included.
+2. Bring the export in, either way:
+   - **Download to server (best for big files):** copy the export's download link from Lovable (Cloud → Storage, the `database_export_…` bucket) and paste it into **Download link**. The server fetches it straight from storage, so a multi-GB file never passes through your phone. Only `https://` links to public hosts are fetched; links to private, tailnet or loopback addresses are refused, including after redirects. Signed links expire, so paste a fresh one if you get an "expired" message.
+   - **Upload a file instead:** for a file already on the device.
+
+   Either way the file is hashed as it streams to disk, refused if the transfer ends early, and refused before it starts if the disk would drop under 2 GB free. Limit: 20 GB per file (`WORKBENCH_MAX_UPLOAD_MB`). The panel then reads it with `pg_restore --list` and shows the tables per schema and whether auth users are included.
 3. **Restore into target**, and type the phrase it shows (it names the target project). Two passes, each in one transaction that rolls back on the first error:
    - auth users and identities, with their password hashes, so nobody has to reset a password;
    - the public schema: tables, rows, constraints, functions and row level security policies.
+
+Big restores can run for hours; each pass may take up to 6 hours (`WORKBENCH_RESTORE_MAX_MINUTES`). Size the target first: Supabase's Free plan includes a 500 MB database and a small fixed disk, so a database of several GB needs a Pro project (disk grows automatically there).
 
 Users go first because app tables such as `profiles` usually reference `auth.users`. Restore into an empty project: if tables already exist, the restore fails and changes nothing.
 

@@ -85,7 +85,8 @@ export const config = {
   protectedBranches: list('WORKBENCH_PROTECTED_BRANCHES', ['main', 'master', 'production', 'prod', 'release', 'live', 'gh-pages']),
   gitAuthorName: process.env.WORKBENCH_GIT_NAME || '',
   gitAuthorEmail: process.env.WORKBENCH_GIT_EMAIL || '',
-  maxUploadBytes: int('WORKBENCH_MAX_UPLOAD_MB', 1024) * 1024 * 1024,
+  maxUploadBytes: int('WORKBENCH_MAX_UPLOAD_MB', 20480) * 1024 * 1024,
+  restoreMaxMinutes: int('WORKBENCH_RESTORE_MAX_MINUTES', 360),
   governance: {
     provider: process.env.WORKBENCH_GOVERNANCE || 'off',
     shpblUrl: process.env.WORKBENCH_SHPBL_URL || '',
