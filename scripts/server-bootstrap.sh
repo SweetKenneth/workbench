@@ -131,7 +131,7 @@ fi
 bold "1/7 System packages"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y -qq git curl ca-certificates openssl jq xz-utils build-essential python3 sudo >/dev/null
+apt-get install -y -qq git curl ca-certificates openssl jq xz-utils unzip zip build-essential python3 sudo >/dev/null
 
 # PostgreSQL 17 client tools for database moves. pg_restore must be at least as new as the
 # database that made the dump (Supabase projects run PostgreSQL 15 to 17). They come from the

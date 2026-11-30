@@ -131,7 +131,7 @@ export function Database() {
             <li key={source.id}>
               <div className="source-head">
                 <strong>{source.filename}</strong>
-                <span className="muted small">{source.kind === 'pgdump' ? 'Lovable export (pg_dump)' : source.kind === 'failsafe' ? 'FAILSAFE recovery set' : source.kind === 'failsafe-plan' ? 'FAILSAFE download plan' : source.kind}, {source.bytes >= 1073741824 ? `${(source.bytes / 1073741824).toFixed(2)} GB` : `${(source.bytes / 1048576).toFixed(1)} MB`}</span>
+                <span className="muted small">{source.kind === 'pgdump' ? `Lovable export (pg_dump${source.unpackedFrom ? ', unwrapped from ' + source.unpackedFrom.filename : ''})` : source.kind === 'failsafe' ? 'FAILSAFE recovery set' : source.kind === 'failsafe-plan' ? 'FAILSAFE download plan' : source.kind}, {source.bytes >= 1073741824 ? `${(source.bytes / 1073741824).toFixed(2)} GB` : `${(source.bytes / 1048576).toFixed(1)} MB`}</span>
               </div>
               {source.inspection && (
                 <div className={`inspection ${source.inspection.ok ? 'ok' : 'bad'}`}>

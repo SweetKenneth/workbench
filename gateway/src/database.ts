@@ -37,6 +37,8 @@ export interface DbSource {
   sha256: string;
   uploadedAt: string;
   inspection: Record<string, unknown> | null;
+  /** Set when the export arrived wrapped in a zip and was unwrapped on arrival. */
+  unpackedFrom?: { filename: string; bytes: number; sha256: string; otherFiles: number };
 }
 
 const sourcesDir = (projectId: string) => path.join(config.dataDir, 'db-sources', projectId);
@@ -179,11 +181,73 @@ async function storeSource(
   if (head.subarray(0, 5).toString('latin1') === 'PGDMP') kind = 'pgdump';
   else if (head[0] === 0x50 && head[1] === 0x4b) kind = 'failsafe';
   else if (/\.sql$/i.test(filename)) kind = 'sql';
-  const source: DbSource = { id, kind, filename, bytes, sha256: hash.digest('hex'), uploadedAt: new Date().toISOString(), inspection: null };
+  let source: DbSource = { id, kind, filename, bytes, sha256: hash.digest('hex'), uploadedAt: new Date().toISOString(), inspection: null };
+  if (kind === 'failsafe') source = await unwrapExportZip(dir, source);
   source.inspection = await inspect(projectId, source).catch((error) => ({ ok: false, error: error instanceof Error ? error.message : String(error) }));
   if (source.kind === 'failsafe' && (source.inspection as { plan?: boolean })?.plan) source.kind = 'failsafe-plan';
   saveSources(projectId, [...listSources(projectId), source]);
   return source;
+}
+
+async function hashFile(file: string): Promise<string> {
+  const hash = crypto.createHash('sha256');
+  for await (const chunk of fs.createReadStream(file)) hash.update(chunk as Buffer);
+  return hash.digest('hex');
+}
+
+function startsWithPgdmp(file: string): boolean {
+  const head = Buffer.alloc(5);
+  const fd = fs.openSync(file, 'r');
+  try {
+    return fs.readSync(fd, head, 0, 5, 0) === 5 && head.toString('latin1') === 'PGDMP';
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function walkFiles(root: string): string[] {
+  const out: string[] = [];
+  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+    const full = path.join(root, entry.name);
+    if (entry.isDirectory()) out.push(...walkFiles(full));
+    else if (entry.isFile()) out.push(full);
+  }
+  return out;
+}
+
+/**
+ * Lovable's storage hands the database export out wrapped in a zip
+ * ("bucket-database_export_…-files.zip"). A zip without a FAILSAFE MANIFEST.json that holds a
+ * pg_dump archive is unwrapped here, and the archive becomes the source.
+ */
+async function unwrapExportZip(dir: string, source: DbSource): Promise<DbSource> {
+  if (!(await which('unzip'))) return source;
+  const zip = path.join(dir, source.filename);
+  const extracted = path.join(dir, 'unwrap');
+  fs.mkdirSync(extracted, { recursive: true, mode: 0o700 });
+  try {
+    const unzipped = await run('unzip', ['-q', '-o', zip, '-d', extracted], { timeoutMs: 60 * 60_000 });
+    if (unzipped.code !== 0) return source;
+    const files = walkFiles(extracted);
+    if (files.some((file) => path.basename(file) === 'MANIFEST.json')) return source;
+    const dumps = files.filter(startsWithPgdmp).sort((a, b) => fs.statSync(b).size - fs.statSync(a).size);
+    if (!dumps.length) return { ...source, kind: 'unknown' };
+    const inner = dumps[0];
+    const filename = cleanFilename(path.basename(inner));
+    const target = path.join(dir, filename === source.filename ? `export-${filename}` : filename);
+    fs.renameSync(inner, target);
+    fs.rmSync(zip, { force: true });
+    return {
+      ...source,
+      kind: 'pgdump',
+      filename: path.basename(target),
+      bytes: fs.statSync(target).size,
+      sha256: await hashFile(target),
+      unpackedFrom: { filename: source.filename, bytes: source.bytes, sha256: source.sha256, otherFiles: files.length - 1 },
+    };
+  } finally {
+    fs.rmSync(extracted, { recursive: true, force: true });
+  }
 }
 
 export async function uploadSource(projectId: string, req: IncomingMessage, filenameHeader: string): Promise<DbSource> {
@@ -328,7 +392,7 @@ async function inspect(projectId: string, source: DbSource): Promise<Record<stri
     };
   }
   if (source.kind === 'failsafe') {
-    if (!(await which('unzip'))) return { ok: false, error: 'unzip is not installed on this machine.' };
+    if (!(await which('unzip'))) return { ok: false, error: 'unzip is not installed on this machine. Run the server installer again (it adds unzip), then remove this file and add it again.' };
     const extracted = path.join(path.dirname(file), 'extracted');
     fs.mkdirSync(extracted, { recursive: true });
     const unzipped = await run('unzip', ['-q', '-o', file, '-d', extracted], { timeoutMs: 300_000 });
@@ -366,6 +430,7 @@ async function inspect(projectId: string, source: DbSource): Promise<Record<stri
       note: 'FAILSAFE v1 carries public-table rows. Auth users with passwords and storage file bytes are not included.',
     };
   }
+  if (/\.zip$/i.test(source.filename)) return { ok: false, error: 'This zip has neither a FAILSAFE MANIFEST.json nor a database export inside.' };
   return { ok: source.kind === 'sql', note: source.kind === 'sql' ? 'Plain SQL file.' : 'Unrecognised file type.' };
 }
 
