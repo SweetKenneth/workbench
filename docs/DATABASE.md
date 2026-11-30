@@ -1,6 +1,29 @@
-# Moving Lovable Cloud databases into Supabase projects you own
+# Moving Lovable Cloud apps into Supabase projects you own
 
-Each imported project has a Database panel (Project > Database on the phone, the Database tab on a desktop). It never touches the Lovable Cloud backend. It restores backups you downloaded into a new Supabase project you control, one approved step at a time.
+Each imported project has a Database panel (Project > Database on the phone, the Database tab on a desktop). It never changes the Lovable Cloud backend. It copies what the app has into a new Supabase project you control, one approved step at a time.
+
+There are two ways in. **FAILSAFE capture** takes everything. **Lovable's own export** takes the database only. Both end in the same restore.
+
+## FAILSAFE capture: everything, for any app
+
+What it takes, from inside the app:
+
+| | How |
+| --- | --- |
+| Database, complete and live | The app hands over its database address (sealed); this server makes a full `pg_dump` itself. No 5 GB cap, no once-a-day limit. Becomes a normal backup in the panel. |
+| Logins | Users, identities, MFA factors and passkeys (Face ID), with password hashes, from that dump. |
+| Storage | Every bucket with its settings, every file. Downloaded through short-lived links, kept as a backup copy on this server, uploaded to the new project. |
+| Secrets | Every secret the app's functions see, values sealed in transit and stored encrypted here. Supabase's own (`SUPABASE_*`) are left out; Lovable-only ones (`LOVABLE_*`) are flagged. |
+| Vault | Read unlocked from the live database (a Vault entry cannot be decrypted in another project), then recreated. |
+| API map | `failsafe/` in the repository: how to call every table, view, database function, edge function and bucket, which secrets each function reads, `schema.sql`, `openapi.json`, and `MIGRATION.md` with what is left to do by hand. Secret values never appear there. |
+
+Steps (Database panel → FAILSAFE):
+
+1. **Start FAILSAFE** and paste the instruction into the app's chat in Lovable. It adds a temporary edge function, `failsafe-capture`, that only reads. Every answer is encrypted for this Workbench (RSA-OAEP-256 wrapping AES-256-GCM); it only answers to a one-time password it holds as a SHA-256, and stops answering after 48 hours.
+2. **Read everything** once Lovable says the function is deployed.
+3. Save the **target** (new project URL, service role key, database connection string) and a **Supabase access token** (supabase.com/dashboard/account/tokens).
+4. **Restore into target**, **Copy storage** (then **Verify**), **Copy secrets**, **Deploy edge functions**. Each asks for its own typed approval.
+5. When the app works on the new project: **Copy removal instruction** into Lovable, then **End capture** (forgets the captured keys, database address and secret values; the storage backup stays).
 
 ## What you need per app
 
@@ -20,17 +43,25 @@ The export is a `pg_dump` file. In the Database panel:
    - **Upload a file instead:** for a file already on the device.
 
    Either way the file is hashed as it streams to disk, refused if the transfer ends early, and refused before it starts if the disk would drop under 2 GB free. Limit: 20 GB per file (`WORKBENCH_MAX_UPLOAD_MB`). The panel then reads it with `pg_restore --list` and shows the tables per schema and whether auth users are included.
-3. **Restore into target**, and type the phrase it shows (it names the target project). Two passes, each in one transaction that rolls back on the first error:
-   - auth users and identities, with their password hashes, so nobody has to reset a password;
-   - the public schema: tables, rows, constraints, functions and row level security policies.
+3. **Restore into target**, and type the phrase it shows. See "The restore" below.
 
-Big restores can run for hours; each pass may take up to 6 hours (`WORKBENCH_RESTORE_MAX_MINUTES`). Size the target first: Supabase's Free plan includes a 500 MB database and a small fixed disk, so a database of several GB needs a Pro project (disk grows automatically there).
+## The restore (both ways in)
 
-Users go first because app tables such as `profiles` usually reference `auth.users`. Restore into an empty project: if tables already exist, the restore fails and changes nothing.
+Built to work for any app, not one in particular:
 
-Tested here against PostgreSQL 16 with a Supabase-shaped database (auth users with bcrypt hashes, identities, profiles and notes with foreign keys, an RLS policy). Not yet tried with a real Lovable export file; if its auth tables have columns the new project lacks (different auth versions), the first pass rolls back and says which column.
+1. App schemas are created and the extensions the app used are switched on first, in the same schema they had (memory apps often keep `vector` in `public`; moving it would break every embedding column).
+2. **Logins**: users, identities, MFA factors and passkey tables. Auth versions differ between projects, so rows go through a staging table and in by column name; required columns a newer version added are filled from the row (for example `identities.provider_id`). Sessions are not carried over: people sign in once more. Rows already there are skipped, so this step can be run again.
+3. **App data**: every schema the app created (`public` and any others, such as `brain` or `memory`): tables, rows, functions, views, policies, triggers, sequences. Grants follow in their own step when every role they name exists.
+4. **App pieces inside Supabase's schemas**: triggers on auth tables (the sign-up trigger that creates profiles), storage policies and triggers, realtime publication membership, and bucket records if the new project has none.
+5. **Scheduled jobs** (pg_cron), separately, so a version difference cannot undo the rest; pg_cron must be on in the new project.
+6. **Vault**, from the unlocked copy FAILSAFE took.
+7. **Row counts**: every table counted while streaming, then again in the new project.
 
-## Path B: a FAILSAFE recovery set
+Everything streams through one rewrite: the old project's address (`<old ref>.supabase.co`) and keys become the new project's, so scheduled jobs, webhooks, Vault entries, database functions and stored file links point at the new project. Old keys come from the capture, or from the repository when there was no capture; new keys from the Management API when an access token is saved.
+
+Each step is one transaction that rolls back on the first error. Restore into an empty project: if the app's tables already exist, step 3 refuses and nothing changes.
+
+## Path B: a FAILSAFE v1 recovery set
 
 For apps that carry FAILSAFE (as SHPBL does), a sealed recovery set (`.zip` with `MANIFEST.json`, one JSON file per table, and `restore.mjs`) works too:
 
@@ -44,8 +75,9 @@ FAILSAFE v1 carries public-table rows only. Its own README says so: no auth user
 
 ## After the data is in
 
-- Storage bucket files: copy them separately (the database only holds their records).
-- Edge functions and their secrets: deploy them to the new project yourself; agents cannot deploy.
+- Without FAILSAFE capture: storage files, secrets and edge functions are not in Lovable's export. Use FAILSAFE capture for them.
+- Settings that live outside the database, by hand in the new project: Authentication → URL Configuration (site and redirect URLs), Sign In / Providers (your own Google or Apple client; Lovable-managed Google sign-in does not move), Emails (templates, SMTP). `failsafe/MIGRATION.md` lists them per app.
+- Functions that call Lovable's AI gateway (`LOVABLE_API_KEY`) need your own provider key.
 - Point the app at the new project in Build mode on a working branch, for example: "Point the Supabase client at the new project using VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY from env." Then push, preview on Vercel, and merge when it works.
 - If you keep using Lovable for that app, connect the new Supabase project to it in Lovable.
 

@@ -19,7 +19,10 @@ export type ApprovalAction =
   | 'vercel.deploy_production'
   | 'database.apply_migrations'
   | 'database.restore'
-  | 'checkpoint.restore';
+  | 'checkpoint.restore'
+  | 'database.copy_secrets'
+  | 'database.copy_storage'
+  | 'database.deploy_functions';
 
 interface Approval {
   id: string;

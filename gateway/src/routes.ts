@@ -23,6 +23,8 @@ import { governanceInfo } from './governance.js';
 import { deleteSecret, secretInfo, setSecret } from './secrets.js';
 import { HttpError, readJson, readJsonFile, sendJson, str, writeJsonFile } from './util.js';
 import { followEngineEvents } from './engine.js';
+import { captureInfo, copySecrets, copyStorage, endCapture, planSecretsCopy, planStorageCopy, readEverything, setFunctionUrl, startCapture, verifyStorage } from './capture.js';
+import { deployableFunctions, deployFunctions, planDeploy } from './functions-deploy.js';
 import path from 'node:path';
 
 type Ctx = { req: IncomingMessage; res: ServerResponse; params: Record<string, string>; query: URLSearchParams; principal: Principal };
@@ -547,6 +549,91 @@ route('POST', '/api/v1/projects/:id/database/verify', async (ctx) => {
   const id = pid(ctx);
   const body = await readJson(ctx.req);
   return { tables: await verifyRows(id, str(body.sourceId, 'sourceId', { max: 60 })) };
+});
+
+/* ---------------------------------------------------------------- FAILSAFE capture */
+
+const CAPTURE_ACTIONS = {
+  secrets: 'database.copy_secrets',
+  storage: 'database.copy_storage',
+  functions: 'database.deploy_functions',
+} as const;
+type CaptureAction = keyof typeof CAPTURE_ACTIONS;
+const captureAction = (value: string): CaptureAction => {
+  if (!(value in CAPTURE_ACTIONS)) throw new HttpError(404, 'Unknown capture action', 'not_found');
+  return value as CaptureAction;
+};
+const nameList = (value: unknown): string[] => {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > 500) throw new HttpError(400, 'names must be a list', 'invalid');
+  return [...new Set(value.map((item) => str(item, 'name', { max: 200, pattern: /^[A-Za-z0-9_.-]+$/ })))].sort();
+};
+function planCapture(id: string, what: CaptureAction, names: string[]) {
+  if (what === 'secrets') return planSecretsCopy(id, names);
+  if (what === 'storage') return planStorageCopy(id);
+  return planDeploy(id, names);
+}
+
+route('GET', '/api/v1/projects/:id/capture', (ctx) => {
+  const id = pid(ctx);
+  return { ...captureInfo(id), functions: deployableFunctions(id) };
+});
+route('POST', '/api/v1/projects/:id/capture/start', (ctx) => {
+  const id = pid(ctx);
+  const info = startCapture(id);
+  audit({ action: 'capture.start', projectId: id, outcome: 'ok', detail: { sessionId: info.session?.sessionId, functionUrl: info.session?.functionUrl } });
+  return { ...info, functions: deployableFunctions(id) };
+});
+route('PUT', '/api/v1/projects/:id/capture', async (ctx) => {
+  const id = pid(ctx);
+  const body = await readJson(ctx.req);
+  return { ...setFunctionUrl(id, str(body.functionUrl, 'functionUrl', { max: 500 })), functions: deployableFunctions(id) };
+});
+route('POST', '/api/v1/projects/:id/capture/read', (ctx) => {
+  const id = pid(ctx);
+  const job = startJob('capture-read', id, async (log) => {
+    const read = await readEverything(id, log);
+    return { secrets: read.secretNames.length, objects: read.objects, database: Boolean(read.database) };
+  }, { exclusiveKey: `database:${id}` });
+  return { jobId: job.id };
+});
+route('POST', '/api/v1/projects/:id/capture/storage/verify', async (ctx) => ({ buckets: await verifyStorage(pid(ctx)) }));
+route('POST', '/api/v1/projects/:id/capture/end', (ctx) => {
+  const id = pid(ctx);
+  audit({ action: 'capture.end', projectId: id, outcome: 'ok' });
+  return { ...endCapture(id), functions: deployableFunctions(id) };
+});
+route('POST', '/api/v1/projects/:id/capture/:what/approval', async (ctx) => {
+  const id = pid(ctx);
+  const what = captureAction(ctx.params.what);
+  const body = await readJson(ctx.req);
+  const names = nameList(body.names);
+  const { summary, phrase } = planCapture(id, what, names);
+  return requestApproval(CAPTURE_ACTIONS[what], id, { what, names }, summary, phrase);
+});
+route('POST', '/api/v1/projects/:id/capture/:what', async (ctx) => {
+  const id = pid(ctx);
+  const what = captureAction(ctx.params.what);
+  const body = await readJson(ctx.req);
+  const names = nameList(body.names);
+  planCapture(id, what, names);
+  consumeApproval(body.approvalId, body.confirm, CAPTURE_ACTIONS[what], id, { what, names });
+  const job = startJob(`capture-${what}`, id, (log) => (what === 'secrets' ? copySecrets(id, names, log) : what === 'storage' ? copyStorage(id, log) : deployFunctions(id, names, log)), { exclusiveKey: `database:${id}`, detail: { what, count: names.length } });
+  return { jobId: job.id };
+});
+
+route('PUT', '/api/v1/settings/supabase-token', async (ctx) => {
+  const body = await readJson(ctx.req);
+  const token = str(body.token, 'token', { max: 500 }).trim();
+  if (!/^sbp_[A-Za-z0-9_]{20,}$/.test(token)) throw new HttpError(400, 'That does not look like a Supabase access token (they start with sbp_).', 'invalid');
+  setSecret('supabase.accessToken', token);
+  audit({ action: 'settings.supabase_token', outcome: 'ok', detail: { set: true } });
+  return secretInfo('supabase.accessToken');
+});
+route('DELETE', '/api/v1/settings/supabase-token', () => {
+  deleteSecret('supabase.accessToken');
+  audit({ action: 'settings.supabase_token', outcome: 'ok', detail: { set: false } });
+  return secretInfo('supabase.accessToken');
 });
 
 /* ---------------------------------------------------------------- jobs */

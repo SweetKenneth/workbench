@@ -91,3 +91,12 @@ Every sign-in, run, stop, approval, push, deploy, restore, file save and setting
 - Codex's `workspace-write` sandbox depends on the operating system (Seatbelt on macOS, Landlock on Linux). If it is unavailable, Codex runs fail; `WORKBENCH_CODEX_SANDBOX=danger-full-access` exists as an explicit, documented escape hatch, not a default.
 - Build runs allow network access so package installs work, so an agent could send project files somewhere. The environment holds no secrets to send, but project code could be read.
 - The workspace trusts your own repositories' scripts (`npm install` and the dev script run them).
+
+## FAILSAFE capture
+
+- The capture function is generated per session. It holds only the SHA-256 of a 32-byte one-time password and the session's RSA public key; the private key and password stay encrypted on the server. Wrong password or an expired session: 404.
+- Every answer, including secret values and the old project's database address and keys, is sealed for this Workbench (RSA-OAEP-256 wrapping a fresh AES-256-GCM key per answer). An intercepted answer is unreadable.
+- The function only reads. It never writes, deletes or changes anything in the app. The old project's keys are used only to re-point the restore and are never written to disk unencrypted, logged or shown.
+- Captured secret values never reach the browser or the repository: the UI and `failsafe/` show names only. Copying them out is an approved job; ending the capture deletes them.
+- Download links (signed storage URLs, backup links) are fetched only from public https addresses; private, tailnet and loopback addresses are refused, also after redirects, and the signed part of a link is never logged.
+- Remove the function from the app when the move is done (the panel gives the instruction). Until then, the old project's credentials exist in two places: Lovable and this server's encrypted store.

@@ -72,6 +72,21 @@ What "tested" used as stand-ins, everywhere below: the **model** was a scripted 
 
 | Big backups: "Download to server" from a link, 20 GB limit, disk-space guard, hours-long restores | Connected and tested (local stand-in for the storage host) | `download-link.mjs`: redirects followed, private and tailnet addresses refused (also after a redirect), expired link explained, cut-off transfer refused and cleaned up, signed part of the link never logged; a 3 GB download took 10 s with 122 MB peak memory |
 
+## FAILSAFE capture and the full restore
+
+| Feature | Status | Evidence |
+| --- | --- | --- |
+| Capture function: generated per session, read-only, sealed answers, one-time password, expiry | Connected and tested (real Deno) | `e2e-failsafe.mjs`: wrong password gets 404; no secret readable in the raw response |
+| Read everything: secrets, complete live database copy, Vault unlocked, scheduled jobs, extensions, REST API description, storage inventory | Connected and tested (stand-in storage and REST) | 4 secrets, Lovable-only flagged; full pg_dump via the app's database address; 2 Vault entries; 3 files in 2 buckets |
+| Backend map in the repository (`failsafe/`), committed on the working branch, no secret values | Connected and tested | api.md, openapi.json, schema.sql (incl. a non-public schema), README with secrets by name and which function reads each, MIGRATION.md flags Lovable AI use |
+| Full restore: every app schema, extensions in place, logins incl. passkeys, sign-up trigger, storage policies, realtime, Vault, rewrite of old address and keys, row counts | Connected and tested (PostgreSQL 16 + pgvector) | brain schema with vectors, HNSW index and similarity function work; trigger fires on a new sign-up; Vault and stored links re-pointed; 7 tables counted |
+| Logins across auth versions | Connected and tested | an older export without `identities.provider_id` restores into a newer auth schema; second run skips existing logins |
+| Scheduled jobs (pg_cron) | Partly tested | reported clearly when pg_cron is off in the target; the restore into a target with pg_cron on is not tested here (pg_cron would not load on this test server) |
+| Storage copy with backup and verify | Connected and tested (stand-in Storage API) | bucket settings kept, files byte-identical incl. names with spaces, rerun uses the backup copy, verify matches |
+| Secrets copy (Management API) | Connected and tested (stand-in) | values arrive, Lovable-only key left behind |
+| Edge function deploy (Management API) | Connected and tested (stand-in) | request built like the Supabase CLI's API deploy: metadata paths, verify_jwt, shared code; not yet run against the real Supabase API |
+| Against a real Lovable Cloud app and real Supabase | Requires your apps | first real run is mrphbl |
+
 ## Server install
 
 | Feature | Status | Evidence |

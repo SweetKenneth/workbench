@@ -28,6 +28,9 @@ import { config } from './config.js';
 import { projectDir, readMeta, writeMeta } from './projects.js';
 import { deleteSecret, getSecret, secretInfo, setSecret } from './secrets.js';
 import { HttpError, lastLines, newId, readJsonFile, run, sha256, writeJsonFile } from './util.js';
+import { parseToc, planRestore, restoreFull } from './restore.js';
+import { buildRewrites } from './rewrites.js';
+import { vaultSecrets } from './capture.js';
 
 export interface DbSource {
   id: string;
@@ -73,7 +76,7 @@ export async function databaseInfo(projectId: string) {
   };
 }
 
-function refFromUrl(url: string): string {
+export function refFromUrl(url: string): string {
   const parsed = new URL(url);
   return parsed.hostname === '127.0.0.1' ? `local-${parsed.port}` : parsed.hostname.split('.')[0];
 }
@@ -250,6 +253,19 @@ async function unwrapExportZip(dir: string, source: DbSource): Promise<DbSource>
   }
 }
 
+/** Takes a file already on this disk (a FAILSAFE full copy) as a backup source, moving it in place. */
+export async function adoptSourceFile(projectId: string, file: string, filename: string): Promise<DbSource> {
+  const id = newId('src');
+  const dir = path.join(sourcesDir(projectId), id);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const target = path.join(dir, cleanFilename(filename));
+  fs.renameSync(file, target);
+  const source: DbSource = { id, kind: startsWithPgdmp(target) ? 'pgdump' : 'unknown', filename: path.basename(target), bytes: fs.statSync(target).size, sha256: await hashFile(target), uploadedAt: new Date().toISOString(), inspection: null };
+  source.inspection = await inspect(projectId, source).catch((error) => ({ ok: false, error: error instanceof Error ? error.message : String(error) }));
+  saveSources(projectId, [...listSources(projectId), source]);
+  return source;
+}
+
 export async function uploadSource(projectId: string, req: IncomingMessage, filenameHeader: string): Promise<DbSource> {
   const length = Number(req.headers['content-length']);
   return storeSource(projectId, req, filenameHeader, Number.isFinite(length) && length > 0 ? length : null);
@@ -269,7 +285,7 @@ export function isBlockedAddress(address: string): boolean {
   return lower === '::' || lower === '::1' || lower.startsWith('fc') || lower.startsWith('fd') || lower.startsWith('fe80') || lower.startsWith('ff');
 }
 
-async function assertPublicUrl(raw: string): Promise<URL> {
+export async function assertPublicUrl(raw: string): Promise<URL> {
   let url: URL;
   try {
     url = new URL(raw.trim());
@@ -382,10 +398,17 @@ async function inspect(projectId: string, source: DbSource): Promise<Record<stri
       const schema = / TABLE DATA (\S+) /.exec(line)?.[1] ?? '?';
       bySchema[schema] = (bySchema[schema] ?? 0) + 1;
     }
+    const plan = planRestore(parseToc(listed.stdout));
     return {
       ok: true,
       entries: entries.length,
       tableDataBySchema: bySchema,
+      appSchemas: plan.userSchemas,
+      extensions: plan.extensions,
+      authTables: plan.auth.map((entry) => entry.name.split(' ')[0]),
+      appPiecesInSupabaseSchemas: plan.bridge.length,
+      scheduledJobs: plan.cron.some((entry) => entry.type === 'TABLE DATA'),
+      vaultInDump: plan.vaultInDump,
       hasAuthUsers: tableData.some((line) => / TABLE DATA auth users /.test(line)),
       hasStorageObjects: tableData.some((line) => / TABLE DATA storage objects /.test(line)),
       note: 'storage.objects rows are file records only; the file bytes live in Supabase Storage and are copied separately.',
@@ -448,7 +471,7 @@ export function deleteSource(projectId: string, sourceId: string) {
 
 /* ------------------------------------------------------------------- steps */
 
-function pgEnv(dbUrl: string): NodeJS.ProcessEnv {
+export function pgEnv(dbUrl: string): NodeJS.ProcessEnv {
   const url = new URL(dbUrl);
   return {
     PATH: process.env.PATH,
@@ -488,13 +511,15 @@ export function planStep(projectId: string, step: string, sourceId: string | nul
   const source = getSource(projectId, sourceId);
   if (step === 'restore_pgdump') {
     if (source.kind !== 'pgdump') throw new HttpError(409, 'That upload is not a pg_dump file.', 'wrong_kind');
-    const info = source.inspection as { tableDataBySchema?: Record<string, number>; hasAuthUsers?: boolean } | null;
+    const info = source.inspection as { appSchemas?: string[]; extensions?: string[]; authTables?: string[]; scheduledJobs?: boolean; hasAuthUsers?: boolean } | null;
     return {
       summary: [
         `Restore ${source.filename} into Supabase project ${ref}.`,
-        info?.hasAuthUsers ? 'Pass 1: auth.users and auth.identities rows (password hashes included, so nobody has to reset a password), one transaction. Users go first because app tables usually reference them.' : 'The export has no auth users to restore.',
-        `Pass 2: schema and rows of the public schema (${info?.tableDataBySchema?.public ?? 0} tables with data), one transaction, stops at the first error.`,
-        'Restore into an empty project. Existing objects with the same names make the transaction fail and roll back.',
+        info?.extensions?.length ? `Switch on the extensions the app used: ${info.extensions.join(', ')}.` : 'No extensions to switch on.',
+        info?.authTables?.length ? `Logins: ${info.authTables.join(', ')} (password hashes and passkeys included, so nobody has to reset a password).` : 'The backup has no logins to restore.',
+        `App data: every table, row, function, view and policy in ${info?.appSchemas?.join(', ') || 'public'}; then the sign-up trigger, storage rules and realtime settings${info?.scheduledJobs ? ', then scheduled jobs' : ''}.`,
+        `Anything pointing at the old project (its address and keys inside jobs, webhooks, Vault and stored links) is re-pointed to ${ref}.`,
+        'Each step is one transaction that rolls back on the first error. Restore into an empty project. Row counts are checked at the end.',
       ],
       phrase: `restore into ${ref}`,
     };
@@ -535,30 +560,14 @@ export async function runStep(projectId: string, step: string, sourceId: string 
   if (step === 'restore_pgdump') {
     const dbUrl = getSecret(`db.${projectId}.dbUrl`);
     if (!dbUrl) throw new HttpError(412, 'Add the target database connection string first.', 'no_db_url');
-    const env = pgEnv(dbUrl);
-    const base = ['--no-owner', '--no-privileges', '--single-transaction', '--exit-on-error', '--dbname', env.PGDATABASE ?? 'postgres'];
-    const info = source.inspection as { hasAuthUsers?: boolean } | null;
-    // Users first: app tables such as profiles usually have foreign keys to auth.users
-    if (info?.hasAuthUsers) {
-      log('Pass 1: auth users and identities…');
-      // An explicit restore list keeps users ahead of identities (pg_dump stores them alphabetically,
-      // which would load identities first and break their foreign key)
-      const listed = await run('pg_restore', ['--list', file], { timeoutMs: 10 * 60_000 });
-      const lines = listed.stdout.split('\n');
-      const pick = (table: string) => lines.filter((line) => new RegExp(` TABLE DATA auth ${table} `).test(line));
-      const listFile = path.join(path.dirname(file), 'auth-users.list');
-      fs.writeFileSync(listFile, [...pick('users'), ...pick('identities')].join('\n') + '\n', { mode: 0o600 });
-      const first = await run('pg_restore', [...base, '--data-only', '-L', listFile, file], { env, timeoutMs: config.restoreMaxMinutes * 60_000, onLine: (line) => line.trim() && log(line) });
-      if (first.code !== 0) throw new Error(`pg_restore (auth users) failed and was rolled back: ${lastLines(first.stderr, 8)}`);
-      log('Auth users restored.');
-    }
-    log('Pass 2: public schema and rows…');
-    const second = await run('pg_restore', [...base, '--schema=public', file], { env, timeoutMs: config.restoreMaxMinutes * 60_000, onLine: (line) => line.trim() && log(line) });
-    if (second.code !== 0) {
-      throw new Error(`pg_restore (public) failed and was rolled back${info?.hasAuthUsers ? ' (auth users from pass 1 stay restored)' : ''}: ${lastLines(second.stderr, 8)}`);
-    }
-    log('Public schema and rows restored.');
-    return { restored: true, authUsers: Boolean(info?.hasAuthUsers) };
+    const targetUrl = readMeta(projectId).database?.targetUrl;
+    if (!targetUrl) throw new HttpError(412, 'Set the target Supabase project first.', 'no_target');
+    const { rewrites, notes } = await buildRewrites(projectId, targetUrl, ref);
+    for (const note of notes) log(`Note: ${note}`);
+    const report = await restoreFull({ file, env: pgEnv(dbUrl), rewrites, vault: vaultSecrets(projectId), timeoutMs: config.restoreMaxMinutes * 60_000, log });
+    const meta = readMeta(projectId);
+    writeMeta({ ...meta, database: { ...(meta.database ?? { targetUrl, configuredAt: null }), lastRestore: { at: new Date().toISOString(), sourceId: source.id, report } } as never });
+    return { restored: true, ...report };
   }
   if (step === 'restore_failsafe') {
     const serviceKey = getSecret(`db.${projectId}.serviceKey`);

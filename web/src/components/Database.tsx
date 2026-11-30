@@ -3,6 +3,7 @@ import { api, get, pollJob, post, put } from '../api';
 import { useWorkspace } from '../store';
 import { Icon } from '../icons';
 import { useApproval } from './ui';
+import { Failsafe } from './Failsafe';
 
 export function Database() {
   const { projectId, notify } = useWorkspace();
@@ -116,6 +117,8 @@ export function Database() {
         </div>
         <div className="row-actions"><button className="btn primary" onClick={() => void saveTarget()}>Save target</button></div>
       </section>
+
+      <Failsafe onDatabaseChanged={() => void load()} restore={(sourceId) => step('restore_pgdump', 'Restore into target', sourceId)} />
 
       <section className="ship-step">
         <h3><Icon name="upload" size={16} /> Backups to bring over</h3>

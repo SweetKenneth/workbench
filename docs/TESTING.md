@@ -49,3 +49,7 @@ A real subscription run on either agent, real GitHub and Vercel calls, a real Lo
 ## Download-link test
 
 `node scripts/test/download-link.mjs /tmp/wbtest/db/lovable-export.backup` (after `npm run build` in `gateway/`). Serves the fixture from a local stand-in storage host and checks redirects, blocked private addresses, expired links, cut-off transfers, hashing and recognition of the Lovable export. `WORKBENCH_TEST_ALLOW_LOCAL_LINKS=1` is set by the test only, to allow `http://127.0.0.1`.
+
+## FAILSAFE end-to-end test
+
+`node scripts/test/e2e-failsafe.mjs` (after `npm run build` in `gateway/`). Needs PostgreSQL on 127.0.0.1:5433 (user `postgres`, trust) with pgvector, `deno`, and the PostgreSQL 17 client (the test puts `/usr/lib/postgresql/17/bin` first, as the server installer does). It builds a Supabase-shaped source app (`scripts/test/fixtures/`) with logins and a passkey, a sign-up trigger, a `brain` schema with vectors, storage policies, realtime, Vault and a scheduled job, runs the generated capture function under Deno against stand-ins for Storage, REST and the Management API (`scripts/test/fake-supabase.mjs`), and moves everything into an empty Supabase-shaped target. 11 checks.
