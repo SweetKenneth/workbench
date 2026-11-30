@@ -1,0 +1,19 @@
+{
+  "name": "workbench-gateway",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Authenticated gateway between the workspace UI and the patched Claudable engine. Zero runtime dependencies.",
+  "type": "module",
+  "main": "dist/src/server.js",
+  "engines": { "node": ">=20.10" },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/src/server.js",
+    "set-passphrase": "node dist/scripts/set-passphrase.js",
+    "test": "node --test dist/test/"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.2"
+  }
+}

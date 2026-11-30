@@ -1,0 +1,53 @@
+From 12a49c7f8df139fba297fcdca7f1dc297f6c0944 Mon Sep 17 00:00:00 2001
+From: Workbench <workbench@local>
+Date: Mon, 30 Nov 2026 02:53:16 -0600
+Subject: [PATCH 5/7] workbench: Codex signs in with a device code so it works
+ from a phone
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01FVrGD3yryCxGuaqcuej9Sj
+---
+ lib/services/cli/agent-auth.ts | 12 ++++++++++--
+ 1 file changed, 10 insertions(+), 2 deletions(-)
+
+diff --git a/lib/services/cli/agent-auth.ts b/lib/services/cli/agent-auth.ts
+index b9d2f3a..1339b4d 100644
+--- a/lib/services/cli/agent-auth.ts
++++ b/lib/services/cli/agent-auth.ts
+@@ -58,6 +58,11 @@ export function findSignInUrl(output: string): string | undefined {
+   return /https:\/\/\S+(?=\s)/.exec(output)?.[0];
+ }
+ 
++// Workbench: `codex login --device-auth` prints "Enter this one-time code" and the code on the next line
++export function findDeviceCode(output: string): string | undefined {
++  return /one-time code[^\n]*\n\s*([A-Z0-9]{4}-[A-Z0-9]{4,6})\b/i.exec(output)?.[1];
++}
++
+ // Device sign-in asks for a code, such as "Enter code: A77E-6152"
+ export function findUserCode(instructions: string): string | undefined {
+   return /enter code:\s*([A-Z0-9][A-Z0-9-]*[A-Z0-9])/i.exec(instructions)?.[1];
+@@ -171,8 +176,10 @@ function startCommandSignIn(agent: CLIType, command: string, args: string[], acc
+   const output = { stdout: '', stderr: '' };
+   for (const stream of ['stdout', 'stderr'] as const) {
+     child[stream].on('data', (chunk: Buffer) => {
+-      output[stream] = (output[stream] + chunk.toString()).slice(-8_000);
++      // Workbench: strip terminal colours so URLs and device codes parse
++      output[stream] = (output[stream] + chunk.toString().replace(/\u001b\[[0-9;]*m/g, '')).slice(-8_000);
+       record.session.url ??= findSignInUrl(output[stream]);
++      record.session.userCode ??= findDeviceCode(output[stream]);
+     });
+   }
+   child.on('error', (error) => finishSignIn(record, 'failed', error.message));
+@@ -292,7 +299,8 @@ export async function startAgentSignIn(agent: CLIType, request: SignInRequest =
+       // Claude subscription sign-in; Anthropic Console accounts can run `claude auth login --console` instead
+       return startCommandSignIn('claude', 'claude', ['auth', 'login', '--claudeai'], true).session;
+     case 'codex':
+-      return startCommandSignIn('codex', 'codex', ['login']).session;
++      // Workbench: device sign-in works from a phone; the browser flow redirects to localhost on the dev machine
++      return startCommandSignIn('codex', 'codex', process.env.WORKBENCH_CODEX_BROWSER_LOGIN === '1' ? ['login'] : ['login', '--device-auth']).session;
+     case 'gemini':
+       return startGeminiSignIn().session;
+     case 'opencode':
+-- 
+2.43.0
+

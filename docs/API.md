@@ -1,0 +1,89 @@
+# API
+
+The full machine-readable description is [openapi.yaml](openapi.yaml). This page is the short version.
+
+## Authentication
+
+- Browser: `POST /api/v1/auth/login` with `{"passphrase": "..."}` and the header `X-Workbench: 1`. The response sets the `wb_session` cookie (HttpOnly, SameSite=Strict).
+- Local automation: `Authorization: Bearer <token>`, where `WORKBENCH_API_TOKEN_SHA256` in `workbench.env` holds the token's SHA-256. Generate one with `openssl rand -hex 32` and store `printf %s <token> | shasum -a 256`.
+- Every non-GET request made with the cookie needs `X-Workbench: 1` and, when the browser sends one, a matching `Origin`.
+- Everything else answers 401 without a session or token, including the event stream and preview ports.
+
+## Conventions
+
+- JSON in, JSON out. Errors are `{error, code, details}` with a meaningful status (400 invalid, 401 sign in, 403 approval or protection, 409 busy or conflicting state, 412 missing connection, 503 engine unavailable).
+- Long operations (import, push, deploy, database steps) return `{jobId}`. Poll `GET /api/v1/jobs/{job}` or watch `job.*` events on the project's event stream.
+- High-risk actions use a two-step approval: `.../approval` returns `{approvalId, summary, phrase, expiresAt}`; the action needs `{approvalId, confirm}` with the phrase typed back, once, within ten minutes, for exactly the parameters that were approved.
+
+## Events
+
+`GET /api/v1/projects/{id}/events` is a server-sent event stream with two event names:
+
+- `engine`: the engine's own events (`message` with chat messages and tool steps, `status` with run progress, checkpoints and plan verification, `preview_error`).
+- `gateway`: `run.started`, `run.finished` (with changed files, checkpoint, plan verification and errors), `diagnostics.started`, `diagnostics.finished`, `job.started`, `job.log`, `job.finished`.
+
+## Endpoints
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| GET | `/api/v1/auth/session` | Whether this browser is signed in, and whether an owner passphrase exists |
+| POST | `/api/v1/auth/login` | Sign in with the owner passphrase. Body {passphrase}. Sets the session cookie |
+| POST | `/api/v1/auth/logout` | Sign out this browser |
+| GET | `/api/v1/system/status` | Engine health and patch level, agent sign-in state, CLI versions, connections, limits, audit chain state |
+| GET | `/api/v1/agents/models` | Models each signed-in agent offers, detected from the CLIs. Query refresh=1 to re-detect |
+| GET | `/api/v1/agents/auth` | Sign-in state of each agent |
+| GET | `/api/v1/agents/{agent}/sign-in` | Current sign-in flow for claude or codex |
+| POST | `/api/v1/agents/{agent}/sign-in` | Start the official sign-in (Claude subscription login, Codex device code) |
+| PATCH | `/api/v1/agents/{agent}/sign-in` | Submit the code the sign-in page showed. Body {code} |
+| DELETE | `/api/v1/agents/{agent}/sign-in` | Cancel a sign-in |
+| PUT | `/api/v1/settings/connections/github` | Save (verified) or clear the GitHub token. Body {token} or {token: null} |
+| PUT | `/api/v1/settings/connections/vercel` | Save (verified) or clear the Vercel token. Body {token, teamId?} or {token: null} |
+| GET | `/api/v1/settings/sessions` | Signed-in devices |
+| POST | `/api/v1/settings/sessions/revoke-all` | Sign out every device |
+| GET | `/api/v1/audit` | Audit entries, newest first, and the hash-chain check. Query projectId, limit |
+| GET | `/api/v1/governance` | Governance provider and pipeline (off by default) |
+| GET | `/api/v1/github/repos` | Repositories the GitHub token can see. Query q |
+| POST | `/api/v1/github/import` | Import a repository as a project. Body {fullName, baseBranch?, agent?}. Returns {jobId}; the job result is the project |
+| GET | `/api/v1/projects` | All projects with import metadata and settings |
+| GET | `/api/v1/projects/{id}` | One project and its active run |
+| PATCH | `/api/v1/projects/{id}` | Per-project settings. Body any of {agent, model, effort, autoRepair} |
+| POST | `/api/v1/projects/{id}/profile` | Read the repository again (framework, package manager, scripts, Supabase) |
+| POST | `/api/v1/projects/{id}/runs` | Start a run. Body {prompt, mode: plan or build, agent?, model?, effort?, images?, selection?} |
+| GET | `/api/v1/projects/{id}/runs` | Recent runs and the active one |
+| POST | `/api/v1/projects/{id}/runs/stop` | Stop the running agent |
+| GET | `/api/v1/projects/{id}/messages` | Chat history, chronological. Query limit, offset (from the newest) |
+| GET | `/api/v1/projects/{id}/events` | Server-sent events. Event "engine": engine messages and status. Event "gateway": run, job and diagnostics events |
+| GET | `/api/v1/projects/{id}/tree` | Directory listing. Query dir |
+| GET | `/api/v1/projects/{id}/file` | File content. Query path |
+| PUT | `/api/v1/projects/{id}/file` | Save a file and commit it as an owner edit. Body {path, content} |
+| GET | `/api/v1/projects/{id}/search` | Search file contents. Query q |
+| GET | `/api/v1/projects/{id}/git/status` | Working branch, base, ahead and behind, uncommitted files, upstream, protection |
+| GET | `/api/v1/projects/{id}/git/diff` | Unified diff and per-file stats. Query against=base, HEAD or a commit |
+| GET | `/api/v1/projects/{id}/checkpoints` | Checkpoint history |
+| GET | `/api/v1/projects/{id}/checkpoints/{sha}/diff` | Diff of one checkpoint |
+| POST | `/api/v1/projects/{id}/checkpoints/restore` | Restore files to a checkpoint as a new commit. Body {sha} |
+| POST | `/api/v1/projects/{id}/git/branch` | Start a new working branch from the latest base on GitHub. Body {label?} |
+| POST | `/api/v1/projects/{id}/git/fetch` | Fetch the base branch and return status |
+| POST | `/api/v1/projects/{id}/git/push/approval` | Request approval to push the working branch. Returns {approvalId, summary, phrase, expiresAt} |
+| POST | `/api/v1/projects/{id}/git/push` | Push the working branch. Body {approvalId, confirm}. Returns {jobId} |
+| POST | `/api/v1/projects/{id}/git/pull-request` | Open (or find) a draft pull request into the base branch. Body {title, body?} |
+| GET | `/api/v1/projects/{id}/preview` | Preview state and the authenticated proxy URL |
+| POST | `/api/v1/projects/{id}/preview/start` | Install if needed and start the dev server |
+| POST | `/api/v1/projects/{id}/preview/stop` | Stop the dev server |
+| GET | `/api/v1/projects/{id}/preview/logs` | Dev server output |
+| POST | `/api/v1/projects/{id}/install` | Install dependencies |
+| POST | `/api/v1/projects/{id}/diagnostics/typecheck` | Run tsc --noEmit and return structured errors |
+| GET | `/api/v1/projects/{id}/vercel` | Vercel link and recent deployments |
+| GET | `/api/v1/vercel/projects` | Vercel projects the token can see. Query q |
+| POST | `/api/v1/projects/{id}/vercel/link` | Link a Vercel project. Body {projectId} or {create: true, name} |
+| POST | `/api/v1/projects/{id}/vercel/deploy/approval` | Request approval to deploy. Body {target: preview or production} |
+| POST | `/api/v1/projects/{id}/vercel/deploy` | Deploy. Body {target, approvalId, confirm}. Returns {jobId} |
+| GET | `/api/v1/projects/{id}/database` | Detected Supabase backend, target, uploaded backups, available tools |
+| PUT | `/api/v1/projects/{id}/database/target` | Save target URL and credentials (write-only). Body {url?, serviceKey?, dbUrl?, clear?} |
+| POST | `/api/v1/projects/{id}/database/sources` | Upload a backup as the raw request body (application/octet-stream) with header X-Filename |
+| DELETE | `/api/v1/projects/{id}/database/sources/{source}` | Remove an uploaded backup |
+| POST | `/api/v1/projects/{id}/database/steps/{step}/approval` | Request approval for apply_migrations, restore_pgdump or restore_failsafe. Body {sourceId?} |
+| POST | `/api/v1/projects/{id}/database/steps/{step}` | Run a database step. Body {approvalId, confirm, sourceId?}. Returns {jobId} |
+| POST | `/api/v1/projects/{id}/database/verify` | Compare target row counts with a FAILSAFE manifest. Body {sourceId} |
+| GET | `/api/v1/jobs/{job}` | Job status, log and result |
+| GET | `/api/v1/jobs` | Recent jobs. Query projectId |

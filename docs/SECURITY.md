@@ -1,0 +1,93 @@
+# Security
+
+The engine runs coding agents that execute shell commands and edit files. Everything below exists because of that.
+
+## What we protect against
+
+1. Someone on the internet or your local network reaching the engine, a terminal, or a preview.
+2. A stolen session cookie, or a malicious page in your browser, driving the API.
+3. An agent (or code it wrote, or a dependency it installed) damaging your repositories, leaking credentials, deploying to production, or changing a live database.
+4. A mistaken tap on a phone causing an irreversible action.
+5. Quiet tampering with the record of what happened.
+
+## Controls
+
+### Network
+
+- Engine, gateway, preview proxy and every dev server listen on loopback by default. Verified: none of them accept connections on the machine's LAN address.
+- The gateway refuses to start on any address other than loopback or the Tailscale range (100.64.0.0/10, fd7a:115c:a1e0::/48) unless you override it explicitly.
+- The engine URL must be loopback; the gateway refuses anything else.
+- Next.js dev servers are started with `--hostname 127.0.0.1`; other dev servers get `HOST=127.0.0.1`. Vite already binds to localhost.
+
+### Authentication
+
+- One owner. The passphrase is stored as a scrypt hash (N=2^15). Sessions are random 256-bit ids in an HttpOnly, SameSite=Strict cookie (Secure over HTTPS); only their SHA-256 is stored.
+- 14-day sliding expiry, 60-day absolute limit, sign out everywhere, and a new passphrase signs every device out.
+- Failed logins: 5 per address per 15 minutes, 25 per hour overall.
+- Every API route, the event stream, every preview request and every preview WebSocket upgrade is authenticated. The main port accepts no WebSocket upgrades at all.
+- Writes also need the `X-Workbench: 1` header and, when the browser sends one, a matching Origin. A cross-site page cannot set the header without a CORS preflight the gateway never answers.
+- An optional API token for local automation (for example MRPHBL) is stored only as a SHA-256 hash (`WORKBENCH_API_TOKEN_SHA256`).
+
+### The preview
+
+- Each preview is served on its own port, so it is a different origin from the workspace: the app being previewed cannot read the workspace page.
+- The session cookie is removed before a request reaches the app, so app code never sees it.
+- The workspace frames the preview with a sandbox and sends it messages only to the preview's own origin.
+- The workspace's own pages send a strict Content Security Policy, `X-Frame-Options: DENY` and `Referrer-Policy: no-referrer`.
+
+### Agents
+
+Three layers, so one failing does not open everything:
+
+1. **Mode.** Plan runs use Claude Code's `plan` permission mode and Codex's `read-only` sandbox. Build runs use Claude Code's `acceptEdits` mode (no more `bypassPermissions`) and Codex's `workspace-write` sandbox (no more `--dangerously-bypass-approvals-and-sandbox`).
+2. **Policy** (Claude Code, `engine/claudable/lib/workbench/policy.ts`). Every tool call is checked: no reads or writes outside the project, no edits inside `.git`, and no shell commands that push or rewrite git history, switch branches, publish packages, deploy, change a live database (`supabase db push`, `prisma migrate deploy`, `drizzle-kit push`, direct `psql`), escalate privileges, pipe downloads into a shell, read credential folders (`~/.ssh`, `~/.aws`, `~/.config/gh`, `~/.claude`, `~/.codex` and others), dump the environment, kill other processes, or start dev servers. The refusal reason goes back to the agent so it can adjust.
+3. **Proof.** After a plan run, the working tree is fingerprinted and compared with the fingerprint taken before it. Any difference is reported loudly and nothing is committed.
+
+Plus:
+
+- Agents get a minimal environment: no engine secrets (`ENCRYPTION_KEY`, `DATABASE_URL`), no tokens, and no `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`.
+- Preview installs and dev servers get the same clean environment.
+- Runs are limited by turns (120 build, 40 plan) and time (45 minutes by default), and can be stopped at any time.
+- Builds are refused while the working copy is on a protected branch.
+
+Honest limit: the Claude Code policy is pattern based. A determined agent could still find a command it does not recognise. That is why the machine or user isolation in docs/SETUP.md matters, and why nothing an agent does leaves the machine without your approval (see below).
+
+### Git and GitHub
+
+- Credentials reach git through `GIT_ASKPASS` from the environment of a single command: never in a URL, an argument, or `.git/config`.
+- The only push is a plain push of the current `wb/` working branch. There is no force option anywhere in the gateway, and the engine's own force-push fallback was removed.
+- Protected branches are never pushed: the repository's default branch, `main`, `master`, `production`, `prod`, `release`, `live`, `gh-pages`, and anything GitHub reports as protected.
+- If GitHub has commits the workspace does not, the push is refused and nothing is overwritten.
+- Merging into production branches happens on GitHub, through a pull request you review.
+
+### Approvals
+
+High-risk actions need a typed confirmation: pushing, deploying a preview, deploying to production, applying migrations, restoring a database. The gateway issues a plain summary and a phrase (for example `restore into abcd1234`, naming the target project), freezes the exact parameters, and accepts the phrase once, within ten minutes. A changed parameter, a reused approval or a wrong phrase is refused and audited.
+
+### Databases
+
+- Agents cannot apply database changes; they write migration files.
+- Restores refuse the source project as a target, run in single transactions that roll back on the first error, and need an approval naming the target.
+- FAILSAFE recovery sets are checked file by file against MANIFEST.json before anything runs; FAILSAFE's own `restore.mjs` checks them again.
+- Database credentials are passed to `psql` and `pg_restore` through `PG*` environment variables, not arguments.
+
+### Secrets at rest
+
+- GitHub, Vercel and database credentials are encrypted with AES-256-GCM under `WORKBENCH_SECRET_KEY`, which lives only in `workbench.env` (mode 600) and is kept out of the engine's environment.
+- The API can set or clear them and say whether they exist. It never returns them. Tested: the database panel's response never contains the saved key.
+- Claudable's own token table (plain text) is not used: the gateway does not expose those routes.
+
+### The engine's other routes
+
+The gateway calls named engine routes only. The upstream routes that are unsafe for existing repositories are unreachable from the UI and the API: GitHub connect and push (pushed to the default branch with a force fallback), Vercel deploy (hardcoded to production), project delete, and the plaintext token store.
+
+### Audit
+
+Every sign-in, run, stop, approval, push, deploy, restore, file save and settings change is appended to `data/gateway/audit.jsonl`. Each entry includes the SHA-256 of the previous one; editing or removing a line breaks the chain, and Settings > Security shows where. Values named like secrets are redacted before writing.
+
+## Residual risks you should know about
+
+- Agents run as the engine's operating-system user. Use a dedicated machine or user.
+- Codex's `workspace-write` sandbox depends on the operating system (Seatbelt on macOS, Landlock on Linux). If it is unavailable, Codex runs fail; `WORKBENCH_CODEX_SANDBOX=danger-full-access` exists as an explicit, documented escape hatch, not a default.
+- Build runs allow network access so package installs work, so an agent could send project files somewhere. The environment holds no secrets to send, but project code could be read.
+- The workspace trusts your own repositories' scripts (`npm install` and the dev script run them).

@@ -1,2 +1,70 @@
-# workbench
-Project Deployment and Coding 
+# Workbench
+
+A private, single-owner coding workspace for your existing GitHub projects. Open it on your iPhone or a laptop, pick a repository, choose Claude Code or Codex, plan a change, build it on a working branch, watch the preview update, review the diff, then push and deploy a preview through GitHub and Vercel.
+
+It runs on a machine you own and uses the Claude and ChatGPT subscriptions you already pay for, through each vendor's official command-line agent. There are no builder credits and no API billing.
+
+```
+ iPhone / laptop ──Tailscale──▶ gateway :8787 ─────loopback────▶ engine :3000   (patched Claudable)
+                                gateway :8790-8799 ──loopback──▶ preview dev servers
+                                   │                                  │
+                                   ├─ owner sign-in, approvals,       ├─ Claude Code (Agent SDK), Codex CLI
+                                   │  audit log, GitHub, Vercel,      ├─ streaming, stop, checkpoints, diffs
+                                   │  database restores               └─ previews, type checks
+                                   └─ serves this UI
+```
+
+![Workbench on an iPhone: chat with a plan ready to approve, the live preview, and the diff against main](docs/screenshots/workbench-iphone.png)
+
+## What is in this repository
+
+| Folder | What it is |
+| --- | --- |
+| `engine/` | The coding engine: [Claudable](https://github.com/anymorph-ai/Claudable) v3.2.1, pinned in `engine/UPSTREAM`, plus seven small patches in `engine/patches/`. `scripts/setup.sh` fetches it and applies them. |
+| `gateway/` | A Node server with no runtime dependencies. Owner authentication, the documented API, GitHub import and safe pushes, Vercel deploys, the authenticated preview proxy, the run supervisor, approvals, the audit log and the Database panel. |
+| `web/` | The React UI: three resizable panes on a desktop, four views (Chat, Preview, Code, Project) on a phone. |
+| `scripts/` | `setup.sh`, `start.sh`, and the end-to-end tests in `scripts/test/`. |
+| `deploy/` | launchd (macOS) and systemd (Linux) service files. |
+| `docs/` | Setup, security, API, architecture, database migration, status and blockers. |
+
+## Quick start
+
+On the always-on machine that will run it (a Mac mini or a Linux box):
+
+```bash
+git clone <this repository> workbench && cd workbench
+./scripts/setup.sh          # fetches and patches Claudable, builds everything, asks for your passphrase
+claude auth login           # your Claude subscription
+codex login --device-auth   # your ChatGPT account
+./scripts/start.sh
+```
+
+Then follow [docs/SETUP.md](docs/SETUP.md) to reach it from your iPhone over Tailscale and add it to your home screen.
+
+## How a change flows
+
+1. **Import** a repository. It is cloned with its full history and a working branch such as `wb/20261130-0849-session-0b54` is created. Your default branch is never pushed to from the workspace.
+2. **Plan.** The agent reads the code and proposes a plan. It cannot write: the agent runs in read-only mode, a tool policy refuses writes, and a third check confirms the working tree did not change.
+3. **Build.** After you approve the plan, the agent edits files inside the project only. Each run ends in a git checkpoint, then the type check runs and, if you allow it, one bounded repair attempt.
+4. **Review** the diff against your base branch, the live preview and the checks. Restore any checkpoint without losing history.
+5. **Ship.** Pushing the working branch, opening a draft pull request, deploying a Vercel preview, and the separate production deploy each need you to type a confirmation phrase. Pushes never force.
+
+## Status
+
+Every feature is labelled in [docs/STATUS.md](docs/STATUS.md) as connected and tested, implemented but awaiting credentials, requiring backend work, or planned only. What still stands between this and full use on your phone is in [docs/BLOCKERS.md](docs/BLOCKERS.md).
+
+## Documentation
+
+- [docs/SETUP.md](docs/SETUP.md): running it on a persistent machine, Tailscale, the iPhone home screen, agent sign-in
+- [docs/SECURITY.md](docs/SECURITY.md): threat model and every control in place
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how the pieces fit, and where planner and builder agents plug in later
+- [docs/API.md](docs/API.md) and [docs/openapi.yaml](docs/openapi.yaml): the authenticated API
+- [docs/ENGINE-PATCHES.md](docs/ENGINE-PATCHES.md): what was changed in Claudable and why, and how to upgrade it
+- [docs/DATABASE.md](docs/DATABASE.md): moving Lovable Cloud databases into Supabase projects you own
+- [docs/SHPBL.md](docs/SHPBL.md): the disabled SHPBL governance hook and how FAILSAFE fits
+- [docs/DEPLOY.md](docs/DEPLOY.md): the GitHub-based deployment and machine migration procedure
+- [docs/TESTING.md](docs/TESTING.md): the test suites and what each one proves
+
+## License
+
+The gateway, UI, scripts and docs are yours. Claudable is MIT licensed (copyright Opactor AI); the patches in `engine/patches/` modify it under that license.

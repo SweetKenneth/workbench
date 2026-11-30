@@ -1,0 +1,165 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { api, get, pollJob, post, put } from '../api';
+import { useWorkspace } from '../store';
+import { Icon } from '../icons';
+import { useApproval } from './ui';
+
+export function Database() {
+  const { projectId, notify } = useWorkspace();
+  const { ask, element } = useApproval();
+  const [info, setInfo] = useState<any>(null);
+  const [form, setForm] = useState({ url: '', serviceKey: '', dbUrl: '' });
+  const [uploading, setUploading] = useState(false);
+  const [job, setJob] = useState<{ label: string; log: string[]; status: string } | null>(null);
+  const [verify, setVerify] = useState<any[] | null>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+
+  const load = useCallback(async () => {
+    if (!projectId) return;
+    try {
+      const result = await get(`/api/v1/projects/${projectId}/database`);
+      setInfo(result);
+      setForm((current) => ({ ...current, url: current.url || result.target.url || '' }));
+    } catch (error) {
+      notify((error as Error).message, 'error');
+    }
+  }, [projectId, notify]);
+  useEffect(() => void load(), [load]);
+
+  if (!info) return <p className="muted pad">Reading the database setup…</p>;
+  const detected = info.detected;
+  const ready = Boolean(info.target.url);
+
+  async function saveTarget() {
+    try {
+      const body: Record<string, string> = {};
+      if (form.url) body.url = form.url;
+      if (form.serviceKey) body.serviceKey = form.serviceKey;
+      if (form.dbUrl) body.dbUrl = form.dbUrl;
+      setInfo(await put(`/api/v1/projects/${projectId}/database/target`, body));
+      setForm((current) => ({ ...current, serviceKey: '', dbUrl: '' }));
+      notify('Target saved. Keys are stored encrypted on the dev machine.', 'success');
+    } catch (error) {
+      notify((error as Error).message, 'error');
+    }
+  }
+
+  async function upload(file: File) {
+    setUploading(true);
+    try {
+      await api('POST', `/api/v1/projects/${projectId}/database/sources`, file, { headers: { 'Content-Type': 'application/octet-stream', 'X-Filename': file.name } });
+      await load();
+    } catch (error) {
+      notify((error as Error).message, 'error');
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  const step = (name: string, label: string, sourceId: string | null) =>
+    ask({
+      title: label,
+      approvalPath: `/api/v1/projects/${projectId}/database/steps/${name}/approval`,
+      approvalBody: { sourceId },
+      actionLabel: label,
+      danger: true,
+      run: async (approvalId, confirm) => {
+        const { jobId } = await post(`/api/v1/projects/${projectId}/database/steps/${name}`, { approvalId, confirm, sourceId });
+        setJob({ label, log: [], status: 'running' });
+        const result = await pollJob(jobId, (current) => setJob({ label, log: current.log.slice(-30), status: current.status }));
+        notify(result.status === 'succeeded' ? `${label}: done` : `${label} failed: ${result.error}`, result.status === 'succeeded' ? 'success' : 'error');
+      },
+    }).catch((error) => notify((error as Error).message, 'error'));
+
+  return (
+    <div className="database">
+      <section className="ship-step">
+        <h3><Icon name="database" size={16} /> Current backend</h3>
+        {detected ? (
+          <dl className="kv">
+            <dt>Supabase project</dt><dd><code>{detected.projectRef ?? 'not in supabase/config.toml'}</code>{info.lovable ? ', built with Lovable' : ''}</dd>
+            <dt>Migrations</dt><dd>{detected.migrations.length} in <code>supabase/migrations</code></dd>
+            <dt>Edge functions</dt><dd>{detected.functions.length ? detected.functions.join(', ') : 'none'}</dd>
+            <dt>App reads</dt><dd>{detected.clientEnvNames.length ? detected.clientEnvNames.map((name: string) => <code key={name}>{name} </code>) : 'no Supabase env names found'}</dd>
+          </dl>
+        ) : (
+          <p className="muted small">No Supabase backend found in this repository.</p>
+        )}
+      </section>
+
+      <section className="ship-step">
+        <h3><Icon name="lock" size={16} /> Target: a Supabase project you own</h3>
+        <div className="form-grid">
+          <label className="field"><span>Project URL</span><input value={form.url} placeholder="https://yourref.supabase.co" onChange={(e) => setForm({ ...form, url: e.target.value })} autoCapitalize="off" /></label>
+          <label className="field"><span>Service role key {info.target.serviceKey.set && <em className="muted">saved</em>}</span><input type="password" value={form.serviceKey} placeholder={info.target.serviceKey.set ? 'Leave empty to keep' : 'For FAILSAFE restores'} onChange={(e) => setForm({ ...form, serviceKey: e.target.value })} autoComplete="off" /></label>
+          <label className="field"><span>Database connection string {info.target.dbUrl.set && <em className="muted">saved</em>}</span><input type="password" value={form.dbUrl} placeholder={info.target.dbUrl.set ? 'Leave empty to keep' : 'postgresql://postgres:…@db.yourref.supabase.co:5432/postgres'} onChange={(e) => setForm({ ...form, dbUrl: e.target.value })} autoComplete="off" /></label>
+        </div>
+        <div className="row-actions"><button className="btn primary" onClick={() => void saveTarget()}>Save target</button></div>
+      </section>
+
+      <section className="ship-step">
+        <h3><Icon name="upload" size={16} /> Backups to bring over</h3>
+        <p className="muted small">Upload Lovable's database export (a pg_dump file from Database → Settings → Export data) or a FAILSAFE recovery set (.zip). Files stay on the dev machine.</p>
+        <input ref={fileInput} type="file" hidden onChange={(e) => { const file = e.target.files?.[0]; if (file) void upload(file); e.target.value = ''; }} />
+        <div className="row-actions"><button className="btn" disabled={uploading} onClick={() => fileInput.current?.click()}>{uploading ? 'Uploading…' : 'Upload backup'}</button></div>
+        <ul className="source-list">
+          {info.sources.map((source: any) => (
+            <li key={source.id}>
+              <div className="source-head">
+                <strong>{source.filename}</strong>
+                <span className="muted small">{source.kind === 'pgdump' ? 'Lovable export (pg_dump)' : source.kind === 'failsafe' ? 'FAILSAFE recovery set' : source.kind === 'failsafe-plan' ? 'FAILSAFE download plan' : source.kind}, {(source.bytes / 1048576).toFixed(1)} MB</span>
+              </div>
+              {source.inspection && (
+                <div className={`inspection ${source.inspection.ok ? 'ok' : 'bad'}`}>
+                  {source.inspection.error && <p>{source.inspection.error}</p>}
+                  {source.kind === 'pgdump' && source.inspection.ok && (
+                    <p>{Object.entries(source.inspection.tableDataBySchema ?? {}).map(([schema, count]) => `${schema}: ${count} tables`).join(', ')}{source.inspection.hasAuthUsers ? '. Includes auth users.' : '. No auth users.'}</p>
+                  )}
+                  {source.kind === 'failsafe' && (
+                    <p>{source.inspection.tables?.length ?? 0} tables, {source.inspection.totalRows ?? '?'} rows. {source.inspection.filesVerified} files verified{source.inspection.filesMissingOrAltered ? `, ${source.inspection.filesMissingOrAltered} missing or altered` : ''}.</p>
+                  )}
+                  {source.kind === 'failsafe-plan' && <p>This is a FAILSAFE download plan. Run its fetch-all script first, then zip the folder and upload that.</p>}
+                  {source.inspection.note && <p className="muted small">{source.inspection.note}</p>}
+                </div>
+              )}
+              <div className="row-actions">
+                {source.kind === 'pgdump' && <button className="btn danger-outline" disabled={!ready || !source.inspection?.ok} onClick={() => void step('restore_pgdump', 'Restore Lovable export', source.id)}>Restore into target</button>}
+                {source.kind === 'failsafe' && (
+                  <>
+                    <button className="btn" disabled={!ready || !detected?.migrations?.length} onClick={() => void step('apply_migrations', 'Apply migrations', null)}>1. Apply migrations</button>
+                    <button className="btn danger-outline" disabled={!ready || !source.inspection?.ok} onClick={() => void step('restore_failsafe', 'Restore rows with FAILSAFE', source.id)}>2. Restore rows</button>
+                    <button className="btn" disabled={!ready} onClick={async () => { try { setVerify((await post(`/api/v1/projects/${projectId}/database/verify`, { sourceId: source.id })).tables); } catch (error) { notify((error as Error).message, 'error'); } }}>3. Verify counts</button>
+                  </>
+                )}
+                <button className="btn ghost small" onClick={async () => { await api('DELETE', `/api/v1/projects/${projectId}/database/sources/${source.id}`); await load(); }}>Remove</button>
+              </div>
+            </li>
+          ))}
+        </ul>
+        {!ready && info.sources.length > 0 && <p className="muted small">Save a target project before restoring.</p>}
+      </section>
+
+      {verify && (
+        <section className="ship-step">
+          <h3>Row counts on the target</h3>
+          <ul className="verify-list">
+            {verify.map((row) => <li key={row.table} className={row.ok ? 'ok' : 'bad'}><code>{row.table}</code> {row.actual ?? '?'} of {row.expected}</li>)}
+          </ul>
+        </section>
+      )}
+
+      {job && (
+        <section className="ship-step">
+          <h3>{job.label}: {job.status}</h3>
+          <pre className="job-log">{job.log.join('\n')}</pre>
+        </section>
+      )}
+
+      <section className="ship-step muted small">
+        <p>After the data is in, switch the app over in Build mode on a working branch, for example: “Point the Supabase client at the new project using env variables.” Storage files and edge function secrets are moved separately.</p>
+        <p>Tools on the dev machine: pg_restore {info.tools.pg_restore ? 'found' : 'missing'}, psql {info.tools.psql ? 'found' : 'missing'}, unzip {info.tools.unzip ? 'found' : 'missing'}.</p>
+      </section>
+      {element}
+    </div>
+  );
+}

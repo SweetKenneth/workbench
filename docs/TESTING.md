@@ -1,0 +1,47 @@
+# Tests
+
+## What exists
+
+| Suite | Runs against | Proves |
+| --- | --- | --- |
+| `engine/claudable/scripts/check-workbench.cjs` | Real Claude Agent SDK and Claude Code CLI, scripted model, fake `codex` | Plan refuses writes; build writes and checkpoints; policy refuses push and outside writes; imported repo keeps `.gitignore`, branch and `dist/`; Codex sandboxes; scrubbed env; model passthrough |
+| Upstream `check-models`, `check-effort`, `check-agent-auth`, `check-agent-runs`, `check-preview-stop` | Same | Patches did not break Claudable's own behaviour |
+| `scripts/test/e2e.mjs` (14 checks) | Live gateway and engine, real Claude Code CLI, scripted model, local bare repo as GitHub, real Vite dev server | Auth, import, plan, build, diagnostics, diff, policy, authenticated preview with bridge, push with approval, non-fast-forward refusal, protected branch, restore, stop, audit chain |
+| `scripts/test/e2e-database.mjs` (7 checks) | Live gateway, PostgreSQL 16, stand-in Data API, FAILSAFE's own `restore.mjs` | Keys never returned, tamper detection, FAILSAFE restore and count check, pg_dump restore with auth users, FKs and RLS, safe failure on non-empty target, migrations |
+
+## Running the end-to-end suites
+
+They expect a test stack: a scripted model, the engine pointed at it, and the gateway pointed at local bare repositories.
+
+```bash
+# 1. Scripted model and a test git host
+node scripts/test/fake-model.mjs 4599 &
+mkdir -p /tmp/wbtest/remotes/kenneth
+#    create a small app repository and push it to /tmp/wbtest/remotes/kenneth/demo-app.git (bare)
+
+# 2. Engine, isolated from your real data and sign-ins
+cd engine/claudable
+DATABASE_URL=file:/tmp/wbtest/engine.db npx prisma db push --skip-generate
+env DATABASE_URL=file:/tmp/wbtest/engine.db PROJECTS_DIR=/tmp/wbtest/projects \
+    ANTHROPIC_BASE_URL=http://127.0.0.1:4599 ANTHROPIC_API_KEY=test-key \
+    WORKBENCH_AGENT_ENV_PASSTHROUGH=ANTHROPIC_BASE_URL,ANTHROPIC_API_KEY \
+    CLAUDE_CONFIG_DIR=/tmp/wbtest/claude-config CODEX_HOME=/tmp/wbtest/codex-home \
+    npx next start -H 127.0.0.1 -p 3000 &
+
+# 3. Gateway against the test git host
+cd ../../gateway
+export WORKBENCH_SECRET_KEY=$(openssl rand -base64 32)
+echo "correct horse battery staple" | WORKBENCH_DATA_DIR=/tmp/wbtest/gateway-data npm run --silent set-passphrase
+WORKBENCH_DATA_DIR=/tmp/wbtest/gateway-data WORKBENCH_GIT_HOST=file:///tmp/wbtest/remotes \
+  WORKBENCH_TEST_ALLOW_LOCAL_DB=1 node dist/src/server.js &
+
+# 4. Suites
+node scripts/test/e2e.mjs
+node scripts/test/e2e-database.mjs <projectId> /tmp/wbtest/db   # needs the fixtures described in the script header
+```
+
+`WORKBENCH_AGENT_ENV_PASSTHROUGH`, `WORKBENCH_GIT_HOST` and `WORKBENCH_TEST_ALLOW_LOCAL_DB` exist for tests. Do not set them on the real machine.
+
+## Not covered by automated tests
+
+A real subscription run on either agent, real GitHub and Vercel calls, a real Lovable export file, a physical iPhone, and the editor and keyboard shortcuts in the UI. docs/STATUS.md marks each of these.

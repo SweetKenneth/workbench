@@ -1,0 +1,56 @@
+From 8e8e9a7844df38cae264abbdd32b4f9598ba565c Mon Sep 17 00:00:00 2001
+From: Workbench <workbench@local>
+Date: Mon, 30 Nov 2026 02:35:48 -0600
+Subject: [PATCH 4/7] workbench: clean development environment for preview
+ installs and dev servers
+
+Under next start the engine runs with NODE_ENV=production, which made npm ci skip
+devDependencies (no vite binary) and passed engine secrets such as DATABASE_URL into
+the app's dev server.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01FVrGD3yryCxGuaqcuej9Sj
+---
+ lib/services/preview.ts | 11 ++++++++---
+ 1 file changed, 8 insertions(+), 3 deletions(-)
+
+diff --git a/lib/services/preview.ts b/lib/services/preview.ts
+index 2737b86..93b20da 100644
+--- a/lib/services/preview.ts
++++ b/lib/services/preview.ts
+@@ -3,7 +3,7 @@
+  */
+ 
+ import { execFileSync, spawn, type ChildProcess } from 'child_process';
+-import { isImportedRepo, readRepoSetting } from '@/lib/workbench/policy';
++import { isImportedRepo, readRepoSetting, scrubAgentEnv } from '@/lib/workbench/policy';
+ import { createHash } from 'crypto';
+ import path from 'path';
+ import fs from 'fs/promises';
+@@ -877,7 +877,8 @@ class PreviewManager {
+           if (check.needed) {
+             await runInstallWithPreferredManager(
+               projectPath,
+-              { ...process.env },
++              // Workbench: no engine secrets in the app's install, and devDependencies included
++              { ...scrubAgentEnv(process.env), NODE_ENV: 'development' },
+               collectFromChunk
+             );
+             await writeDependenciesHash(projectPath, check.hash);
+@@ -1013,8 +1014,12 @@ class PreviewManager {
+ 
+     const initialUrl = `http://localhost:${preferredPort}`;
+ 
++    // Workbench: the app's dev server gets a clean environment (no engine secrets such as
++    // DATABASE_URL or ENCRYPTION_KEY) and NODE_ENV=development even when the engine itself
++    // runs with `next start`, so installs include devDependencies and dev servers behave.
+     const env: NodeJS.ProcessEnv = {
+-      ...process.env,
++      ...scrubAgentEnv(process.env),
++      NODE_ENV: 'development',
+       PORT: String(preferredPort),
+       WEB_PORT: String(preferredPort),
+       NEXT_PUBLIC_APP_URL: initialUrl,
+-- 
+2.43.0
+

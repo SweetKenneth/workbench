@@ -1,0 +1,96 @@
+export type Agent = 'claude' | 'codex';
+export type Mode = 'plan' | 'build';
+
+export interface Profile {
+  framework: string;
+  frameworks: string[];
+  packageManager: string;
+  scripts: Record<string, string>;
+  previewScript: string | null;
+  typescript: boolean;
+  supabase: { projectRef: string | null; migrations: string[]; functions: string[]; clientEnvNames: string[]; clientFile: string | null } | null;
+  lovable: boolean;
+  notes: string[];
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  description: string | null;
+  lastActiveAt: string | null;
+  source: 'github' | 'engine';
+  repo: { fullName: string; defaultBranch: string; htmlUrl: string; private: boolean } | null;
+  baseBranch: string | null;
+  profile: Profile | null;
+  settings: { agent: Agent; model: string | null; effort: string | null; autoRepair: number };
+  vercel: { projectId: string; projectName: string; teamId: string | null } | null;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: 'user' | 'assistant' | 'system' | 'tool';
+  messageType: string;
+  content: string;
+  metadata?: Record<string, any> | null;
+  requestId?: string | null;
+  cliSource?: string | null;
+  createdAt: string;
+  isStreaming?: boolean;
+}
+
+export interface Run {
+  id: string;
+  projectId: string;
+  mode: Mode;
+  agent: Agent;
+  model: string | null;
+  effort: string | null;
+  prompt: string;
+  kind: 'user' | 'repair';
+  repairAttempt: number;
+  status: 'running' | 'succeeded' | 'failed' | 'stopped';
+  branch: string;
+  checkpoint: string | null;
+  changedFiles: string[];
+  planVerified: boolean | null;
+  errors: string[];
+  diagnostics: { ok: boolean; errorCount: number } | null;
+  startedAt: string;
+  finishedAt: string | null;
+}
+
+export interface ModelInfo {
+  id: string;
+  name: string;
+  description?: string;
+  efforts: string[];
+  defaultEffort?: string;
+}
+
+export interface AgentModels {
+  agent: Agent;
+  source: string;
+  detectedAt: string;
+  models: ModelInfo[];
+  error?: string;
+}
+
+export interface GitStatus {
+  branch: string;
+  head: string | null;
+  base: string | null;
+  mergeBase: string | null;
+  ahead: number;
+  behind: number;
+  uncommitted: string[];
+  upstream: string | null;
+  unpushed: number | null;
+  isProtected: boolean;
+}
+
+export interface Selection {
+  selector: string;
+  tag: string;
+  text: string;
+  route: string;
+}

@@ -1,0 +1,425 @@
+openapi: 3.1.0
+info:
+  title: Workbench gateway API
+  version: 0.1.0
+  description: |
+    Private, single-owner API between the workspace UI (or a local agent) and the patched Claudable engine.
+    Authentication: the wb_session cookie from POST /api/v1/auth/login, or a Bearer API token whose SHA-256 is set in WORKBENCH_API_TOKEN_SHA256.
+    Every non-GET request made with the cookie must send X-Workbench: 1, and a matching Origin when the browser sends one.
+    Errors are JSON {error, code, details}. Approval-gated actions first return {approvalId, summary, phrase, expiresAt}; the action then needs {approvalId, confirm: phrase}, once, within ten minutes.
+servers:
+  - url: /
+components:
+  securitySchemes:
+    session: { type: apiKey, in: cookie, name: wb_session }
+    token: { type: http, scheme: bearer }
+  parameters:
+    workbenchHeader: { name: X-Workbench, in: header, required: true, schema: { type: string, enum: ['1'] }, description: Required on writes made with the session cookie }
+  schemas:
+    Error:
+      type: object
+      properties: { error: { type: string }, code: { type: string }, details: {} }
+security:
+  - session: []
+  - token: []
+paths:
+  /api/v1/auth/session:
+    get:
+      summary: "Whether this browser is signed in, and whether an owner passphrase exists"
+      security: []
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /api/v1/auth/login:
+    post:
+      summary: "Sign in with the owner passphrase. Body {passphrase}. Sets the session cookie"
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/workbenchHeader'
+      requestBody: { required: false, content: { application/json: { schema: { type: object } } } }
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /api/v1/auth/logout:
+    post:
+      summary: "Sign out this browser"
+      security: []
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /api/v1/system/status:
+    get:
+      summary: "Engine health and patch level, agent sign-in state, CLI versions, connections, limits, audit chain state"
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /api/v1/agents/models:
+    get:
+      summary: "Models each signed-in agent offers, detected from the CLIs. Query refresh=1 to re-detect"
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /api/v1/agents/auth:
+    get:
+      summary: "Sign-in state of each agent"
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /api/v1/agents/{agent}/sign-in:
+    get:
+      summary: "Current sign-in flow for claude or codex"
+      parameters:
+        - { name: agent, in: path, required: true, schema: { type: string } }
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+    post:
+      summary: "Start the official sign-in (Claude subscription login, Codex device code)"
+      parameters:
+        - { name: agent, in: path, required: true, schema: { type: string } }
+        - $ref: '#/components/parameters/workbenchHeader'
+      requestBody: { required: false, content: { application/json: { schema: { type: object } } } }
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+    patch:
+      summary: "Submit the code the sign-in page showed. Body {code}"
+      parameters:
+        - { name: agent, in: path, required: true, schema: { type: string } }
+        - $ref: '#/components/parameters/workbenchHeader'
+      requestBody: { required: false, content: { application/json: { schema: { type: object } } } }
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+    delete:
+      summary: "Cancel a sign-in"
+      parameters:
+        - { name: agent, in: path, required: true, schema: { type: string } }
+        - $ref: '#/components/parameters/workbenchHeader'
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /api/v1/settings/connections/github:
+    put:
+      summary: "Save (verified) or clear the GitHub token. Body {token} or {token: null}"
+      parameters:
+        - $ref: '#/components/parameters/workbenchHeader'
+      requestBody: { required: false, content: { application/json: { schema: { type: object } } } }
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /api/v1/settings/connections/vercel:
+    put:
+      summary: "Save (verified) or clear the Vercel token. Body {token, teamId?} or {token: null}"
+      parameters:
+        - $ref: '#/components/parameters/workbenchHeader'
+      requestBody: { required: false, content: { application/json: { schema: { type: object } } } }
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /api/v1/settings/sessions:
+    get:
+      summary: "Signed-in devices"
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /api/v1/settings/sessions/revoke-all:
+    post:
+      summary: "Sign out every device"
+      parameters:
+        - $ref: '#/components/parameters/workbenchHeader'
+      requestBody: { required: false, content: { application/json: { schema: { type: object } } } }
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /api/v1/audit:
+    get:
+      summary: "Audit entries, newest first, and the hash-chain check. Query projectId, limit"
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /api/v1/governance:
+    get:
+      summary: "Governance provider and pipeline (off by default)"
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /api/v1/github/repos:
+    get:
+      summary: "Repositories the GitHub token can see. Query q"
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /api/v1/github/import:
+    post:
+      summary: "Import a repository as a project. Body {fullName, baseBranch?, agent?}. Returns {jobId}; the job result is the project"
+      parameters:
+        - $ref: '#/components/parameters/workbenchHeader'
+      requestBody: { required: false, content: { application/json: { schema: { type: object } } } }
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /api/v1/projects:
+    get:
+      summary: "All projects with import metadata and settings"
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /api/v1/projects/{id}:
+    get:
+      summary: "One project and its active run"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+    patch:
+      summary: "Per-project settings. Body any of {agent, model, effort, autoRepair}"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - $ref: '#/components/parameters/workbenchHeader'
+      requestBody: { required: false, content: { application/json: { schema: { type: object } } } }
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /api/v1/projects/{id}/profile:
+    post:
+      summary: "Read the repository again (framework, package manager, scripts, Supabase)"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - $ref: '#/components/parameters/workbenchHeader'
+      requestBody: { required: false, content: { application/json: { schema: { type: object } } } }
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /api/v1/projects/{id}/runs:
+    post:
+      summary: "Start a run. Body {prompt, mode: plan or build, agent?, model?, effort?, images?, selection?}"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - $ref: '#/components/parameters/workbenchHeader'
+      requestBody: { required: false, content: { application/json: { schema: { type: object } } } }
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+    get:
+      summary: "Recent runs and the active one"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /api/v1/projects/{id}/runs/stop:
+    post:
+      summary: "Stop the running agent"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - $ref: '#/components/parameters/workbenchHeader'
+      requestBody: { required: false, content: { application/json: { schema: { type: object } } } }
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /api/v1/projects/{id}/messages:
+    get:
+      summary: "Chat history, chronological. Query limit, offset (from the newest)"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /api/v1/projects/{id}/events:
+    get:
+      summary: "Server-sent events. Event 'engine': engine messages and status. Event 'gateway': run, job and diagnostics events"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses: { '200': { description: Event stream, content: { text/event-stream: {} } }, '401': { description: Sign in required } }
+  /api/v1/projects/{id}/tree:
+    get:
+      summary: "Directory listing. Query dir"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /api/v1/projects/{id}/file:
+    get:
+      summary: "File content. Query path"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+    put:
+      summary: "Save a file and commit it as an owner edit. Body {path, content}"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - $ref: '#/components/parameters/workbenchHeader'
+      requestBody: { required: false, content: { application/json: { schema: { type: object } } } }
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /api/v1/projects/{id}/search:
+    get:
+      summary: "Search file contents. Query q"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /api/v1/projects/{id}/git/status:
+    get:
+      summary: "Working branch, base, ahead and behind, uncommitted files, upstream, protection"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /api/v1/projects/{id}/git/diff:
+    get:
+      summary: "Unified diff and per-file stats. Query against=base, HEAD or a commit"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /api/v1/projects/{id}/checkpoints:
+    get:
+      summary: "Checkpoint history"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /api/v1/projects/{id}/checkpoints/{sha}/diff:
+    get:
+      summary: "Diff of one checkpoint"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: sha, in: path, required: true, schema: { type: string } }
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /api/v1/projects/{id}/checkpoints/restore:
+    post:
+      summary: "Restore files to a checkpoint as a new commit. Body {sha}"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - $ref: '#/components/parameters/workbenchHeader'
+      requestBody: { required: false, content: { application/json: { schema: { type: object } } } }
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /api/v1/projects/{id}/git/branch:
+    post:
+      summary: "Start a new working branch from the latest base on GitHub. Body {label?}"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - $ref: '#/components/parameters/workbenchHeader'
+      requestBody: { required: false, content: { application/json: { schema: { type: object } } } }
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /api/v1/projects/{id}/git/fetch:
+    post:
+      summary: "Fetch the base branch and return status"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - $ref: '#/components/parameters/workbenchHeader'
+      requestBody: { required: false, content: { application/json: { schema: { type: object } } } }
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /api/v1/projects/{id}/git/push/approval:
+    post:
+      summary: "Request approval to push the working branch. Returns {approvalId, summary, phrase, expiresAt}"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - $ref: '#/components/parameters/workbenchHeader'
+      requestBody: { required: false, content: { application/json: { schema: { type: object } } } }
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /api/v1/projects/{id}/git/push:
+    post:
+      summary: "Push the working branch. Body {approvalId, confirm}. Returns {jobId}"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - $ref: '#/components/parameters/workbenchHeader'
+      requestBody: { required: false, content: { application/json: { schema: { type: object } } } }
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /api/v1/projects/{id}/git/pull-request:
+    post:
+      summary: "Open (or find) a draft pull request into the base branch. Body {title, body?}"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - $ref: '#/components/parameters/workbenchHeader'
+      requestBody: { required: false, content: { application/json: { schema: { type: object } } } }
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /api/v1/projects/{id}/preview:
+    get:
+      summary: "Preview state and the authenticated proxy URL"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /api/v1/projects/{id}/preview/start:
+    post:
+      summary: "Install if needed and start the dev server"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - $ref: '#/components/parameters/workbenchHeader'
+      requestBody: { required: false, content: { application/json: { schema: { type: object } } } }
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /api/v1/projects/{id}/preview/stop:
+    post:
+      summary: "Stop the dev server"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - $ref: '#/components/parameters/workbenchHeader'
+      requestBody: { required: false, content: { application/json: { schema: { type: object } } } }
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /api/v1/projects/{id}/preview/logs:
+    get:
+      summary: "Dev server output"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /api/v1/projects/{id}/install:
+    post:
+      summary: "Install dependencies"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - $ref: '#/components/parameters/workbenchHeader'
+      requestBody: { required: false, content: { application/json: { schema: { type: object } } } }
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /api/v1/projects/{id}/diagnostics/typecheck:
+    post:
+      summary: "Run tsc --noEmit and return structured errors"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - $ref: '#/components/parameters/workbenchHeader'
+      requestBody: { required: false, content: { application/json: { schema: { type: object } } } }
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /api/v1/projects/{id}/vercel:
+    get:
+      summary: "Vercel link and recent deployments"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /api/v1/vercel/projects:
+    get:
+      summary: "Vercel projects the token can see. Query q"
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /api/v1/projects/{id}/vercel/link:
+    post:
+      summary: "Link a Vercel project. Body {projectId} or {create: true, name}"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - $ref: '#/components/parameters/workbenchHeader'
+      requestBody: { required: false, content: { application/json: { schema: { type: object } } } }
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /api/v1/projects/{id}/vercel/deploy/approval:
+    post:
+      summary: "Request approval to deploy. Body {target: preview or production}"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - $ref: '#/components/parameters/workbenchHeader'
+      requestBody: { required: false, content: { application/json: { schema: { type: object } } } }
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /api/v1/projects/{id}/vercel/deploy:
+    post:
+      summary: "Deploy. Body {target, approvalId, confirm}. Returns {jobId}"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - $ref: '#/components/parameters/workbenchHeader'
+      requestBody: { required: false, content: { application/json: { schema: { type: object } } } }
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /api/v1/projects/{id}/database:
+    get:
+      summary: "Detected Supabase backend, target, uploaded backups, available tools"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /api/v1/projects/{id}/database/target:
+    put:
+      summary: "Save target URL and credentials (write-only). Body {url?, serviceKey?, dbUrl?, clear?}"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - $ref: '#/components/parameters/workbenchHeader'
+      requestBody: { required: false, content: { application/json: { schema: { type: object } } } }
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /api/v1/projects/{id}/database/sources:
+    post:
+      summary: "Upload a backup as the raw request body (application/octet-stream) with header X-Filename"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - $ref: '#/components/parameters/workbenchHeader'
+      requestBody: { required: true, content: { application/octet-stream: { schema: { type: string, format: binary } } } }
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /api/v1/projects/{id}/database/sources/{source}:
+    delete:
+      summary: "Remove an uploaded backup"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: source, in: path, required: true, schema: { type: string } }
+        - $ref: '#/components/parameters/workbenchHeader'
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /api/v1/projects/{id}/database/steps/{step}/approval:
+    post:
+      summary: "Request approval for apply_migrations, restore_pgdump or restore_failsafe. Body {sourceId?}"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: step, in: path, required: true, schema: { type: string } }
+        - $ref: '#/components/parameters/workbenchHeader'
+      requestBody: { required: false, content: { application/json: { schema: { type: object } } } }
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /api/v1/projects/{id}/database/steps/{step}:
+    post:
+      summary: "Run a database step. Body {approvalId, confirm, sourceId?}. Returns {jobId}"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: step, in: path, required: true, schema: { type: string } }
+        - $ref: '#/components/parameters/workbenchHeader'
+      requestBody: { required: false, content: { application/json: { schema: { type: object } } } }
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /api/v1/projects/{id}/database/verify:
+    post:
+      summary: "Compare target row counts with a FAILSAFE manifest. Body {sourceId}"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - $ref: '#/components/parameters/workbenchHeader'
+      requestBody: { required: false, content: { application/json: { schema: { type: object } } } }
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /api/v1/jobs/{job}:
+    get:
+      summary: "Job status, log and result"
+      parameters:
+        - { name: job, in: path, required: true, schema: { type: string } }
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /api/v1/jobs:
+    get:
+      summary: "Recent jobs. Query projectId"
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object } } } }, '4XX': { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }

@@ -1,0 +1,25 @@
+# Linux (systemd): runs the workspace as a dedicated, unprivileged user.
+#   sudo useradd --create-home --shell /bin/bash workbench
+#   (clone the repository into /home/workbench/workbench as that user, run scripts/setup.sh)
+#   sudo cp deploy/workbench.service /etc/systemd/system/
+#   sudo systemctl enable --now workbench
+[Unit]
+Description=Workbench private coding workspace
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+User=workbench
+WorkingDirectory=/home/workbench/workbench
+ExecStart=/bin/bash /home/workbench/workbench/scripts/start.sh
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=tmpfs
+BindPaths=/home/workbench
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+
+[Install]
+WantedBy=multi-user.target

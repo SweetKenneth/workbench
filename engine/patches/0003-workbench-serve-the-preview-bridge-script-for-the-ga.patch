@@ -1,0 +1,37 @@
+From bdbaf4ba78c20db1d863e7bb1d09efaf5b46987b Mon Sep 17 00:00:00 2001
+From: Workbench <workbench@local>
+Date: Mon, 30 Nov 2026 02:30:05 -0600
+Subject: [PATCH 3/7] workbench: serve the preview bridge script for the
+ gateway's preview proxy
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01FVrGD3yryCxGuaqcuej9Sj
+---
+ app/api/workbench/inspector/route.ts | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+ create mode 100644 app/api/workbench/inspector/route.ts
+
+diff --git a/app/api/workbench/inspector/route.ts b/app/api/workbench/inspector/route.ts
+new file mode 100644
+index 0000000..820ddae
+--- /dev/null
++++ b/app/api/workbench/inspector/route.ts
+@@ -0,0 +1,15 @@
++/**
++ * Workbench: GET /api/workbench/inspector
++ * Claudable's preview bridge script, served so the gateway's preview proxy can inject it
++ * into imported apps without writing a file into their repositories.
++ */
++import { PREVIEW_INSPECTOR_SCRIPT } from '@/lib/utils/preview-inspector';
++
++export async function GET() {
++  return new Response(PREVIEW_INSPECTOR_SCRIPT, {
++    headers: { 'Content-Type': 'application/javascript; charset=utf-8', 'Cache-Control': 'no-store' },
++  });
++}
++
++export const runtime = 'nodejs';
++export const dynamic = 'force-dynamic';
+-- 
+2.43.0
+

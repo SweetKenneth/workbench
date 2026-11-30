@@ -1,0 +1,49 @@
+From 73af194b5354639b3edbf65999db77ea5b6fb7a8 Mon Sep 17 00:00:00 2001
+From: Workbench <workbench@local>
+Date: Mon, 30 Nov 2026 03:01:33 -0600
+Subject: [PATCH 7/7] workbench: pass Codex only the settings the current CLI
+ recognises
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01FVrGD3yryCxGuaqcuej9Sj
+---
+ lib/services/cli/codex.ts | 16 ++++------------
+ 1 file changed, 4 insertions(+), 12 deletions(-)
+
+diff --git a/lib/services/cli/codex.ts b/lib/services/cli/codex.ts
+index 31d87ee..34f538c 100644
+--- a/lib/services/cli/codex.ts
++++ b/lib/services/cli/codex.ts
+@@ -527,25 +527,17 @@ export function buildCodexArgs(
+ ): string[] {
+   const sandbox = codexSandboxFor(mode);
+   const instructions = `${importedRepo ? IMPORTED_REPO_INSTRUCTIONS : AUTO_INSTRUCTIONS}\n\n${mode === 'plan' ? PLAN_MODE_INSTRUCTIONS : BUILD_MODE_INSTRUCTIONS}`;
++  // Workbench: only settings Codex 0.172 recognises. The upstream list also passed
++  // include_apply_patch_tool, include_plan_tool, tools.web_search_request,
++  // use_experimental_streamable_shell_tool, max_turns and max_thinking_tokens, which the
++  // CLI now ignores with a warning event at the start of every run.
+   const codexConfigArgs = [
+-    '-c',
+-    'include_apply_patch_tool=true',
+-    '-c',
+-    'include_plan_tool=true',
+-    '-c',
+-    'tools.web_search_request=true',
+-    '-c',
+-    'use_experimental_streamable_shell_tool=true',
+     '-c',
+     `sandbox_mode=${sandbox}`,
+     ...(sandbox === 'workspace-write' ? ['-c', 'sandbox_workspace_write.network_access=true'] : []),
+     '-c',
+     'approval_policy=never',
+     '-c',
+-    'max_turns=20',
+-    '-c',
+-    'max_thinking_tokens=4096',
+-    '-c',
+     `instructions=${JSON.stringify(instructions)}`,
+   ];
+ 
+-- 
+2.43.0
+

@@ -1,0 +1,589 @@
+/**
+ * API v1. Every route below the auth routes requires an authenticated principal;
+ * every non-GET route also passes the same-origin write check. The OpenAPI
+ * description lives in docs/openapi.yaml and is kept in step with this table.
+ */
+
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { config } from './config.js';
+import { assertSameOriginWrite, authenticate, listSessions, login, logout, ownerConfigured, signOutEverywhere, type Principal } from './auth.js';
+import { audit, readAudit, verifyAudit } from './audit.js';
+import { consumeApproval, requestApproval } from './approvals.js';
+import { checkEngine, engine, engineHealth, engineRequest } from './engine.js';
+import { subscribe } from './events.js';
+import { getJob, listJobs, startJob } from './jobs.js';
+import { branchStatus, diffAgainst, gitOk, isProtectedBranch, pushWorkingBranch, currentBranch } from './git.js';
+import { githubToken, githubUser, isBranchProtected, listRepos, openPullRequest } from './github.js';
+import { assertProjectId, getProject, importRepository, listProjects, projectDir, readMeta, refreshProfile, startWorkingBranch, writeMeta } from './projects.js';
+import { activeRun, EFFORTS, listRuns, startRun, stopRun, type Agent, type RunMode } from './runs.js';
+import { closePreviewProxy, ensurePreviewProxy, previewOrigin, previewProxyPort } from './preview-proxy.js';
+import { createVercelProject, deployFromGit, getDeployment, getVercelProject, githubRepoId, listDeployments, listVercelProjects, vercelToken } from './vercel.js';
+import { databaseInfo, deleteSource, planStep, runStep, setTarget, uploadSource, verifyRows } from './database.js';
+import { governanceInfo } from './governance.js';
+import { deleteSecret, secretInfo, setSecret } from './secrets.js';
+import { HttpError, readJson, readJsonFile, sendJson, str, writeJsonFile } from './util.js';
+import { followEngineEvents } from './engine.js';
+import path from 'node:path';
+
+type Ctx = { req: IncomingMessage; res: ServerResponse; params: Record<string, string>; query: URLSearchParams; principal: Principal };
+type Handler = (ctx: Ctx) => Promise<unknown> | unknown;
+interface Route { method: string; pattern: RegExp; keys: string[]; handler: Handler; raw?: boolean }
+
+const routes: Route[] = [];
+function route(method: string, path: string, handler: Handler, raw = false) {
+  const keys: string[] = [];
+  const pattern = new RegExp(`^${path.replace(/:([a-zA-Z]+)/g, (_, key: string) => { keys.push(key); return '([^/]+)'; })}$`);
+  routes.push({ method, pattern, keys, handler, raw });
+}
+
+const pid = (ctx: Ctx) => assertProjectId(ctx.params.id);
+const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:\[\]/-]{0,80}$/;
+
+/* ------------------------------------------------------------------ system */
+
+route('GET', '/api/v1/system/status', async () => {
+  const health = await checkEngine();
+  let agents: unknown = null;
+  let cli: unknown = null;
+  if (health.ok) {
+    agents = await engine('/api/settings/agent-auth').catch((error) => ({ error: String(error.message ?? error) }));
+    cli = await engine('/api/settings/cli-status').catch(() => null);
+  }
+  return {
+    engine: health,
+    agents,
+    cli,
+    connections: {
+      github: secretInfo('github.token'),
+      vercel: { ...secretInfo('vercel.token'), teamId: readSetting('vercel.teamId') },
+    },
+    governance: governanceInfo(),
+    limits: { runMaxMinutes: config.runMaxMinutes, autoRepairDefault: config.autoRepairDefault, workingBranchPrefix: config.workingBranchPrefix, protectedBranches: config.protectedBranches },
+    audit: verifyAudit(),
+  };
+});
+
+route('GET', '/api/v1/agents/models', ({ query }) => engine('/api/workbench/models', { query: { refresh: query.get('refresh') === '1' ? '1' : undefined }, timeoutMs: 120_000 }));
+route('GET', '/api/v1/agents/auth', () => engine('/api/settings/agent-auth'));
+
+const AGENTS = new Set(['claude', 'codex']);
+function agentParam(ctx: Ctx): Agent {
+  if (!AGENTS.has(ctx.params.agent)) throw new HttpError(404, 'Unknown agent', 'not_found');
+  return ctx.params.agent as Agent;
+}
+route('GET', '/api/v1/agents/:agent/sign-in', (ctx) => engine(`/api/settings/agent-auth/${agentParam(ctx)}`));
+route('POST', '/api/v1/agents/:agent/sign-in', async (ctx) => {
+  const agent = agentParam(ctx);
+  audit({ action: 'agent.sign_in.start', outcome: 'started', detail: { agent } });
+  return engine(`/api/settings/agent-auth/${agent}`, { method: 'POST', body: {} });
+});
+route('PATCH', '/api/v1/agents/:agent/sign-in', async (ctx) => {
+  const body = await readJson(ctx.req);
+  const code = str(body.code, 'code', { max: 400 });
+  return engine(`/api/settings/agent-auth/${agentParam(ctx)}`, { method: 'PATCH', body: { code } });
+});
+route('DELETE', '/api/v1/agents/:agent/sign-in', (ctx) => engine(`/api/settings/agent-auth/${agentParam(ctx)}`, { method: 'DELETE' }));
+
+/* ---------------------------------------------------------------- settings */
+
+const settingsFile = () => path.join(config.dataDir, 'settings.json');
+function readSetting(key: string): string | null {
+  return readJsonFile<Record<string, string>>(settingsFile(), {})[key] ?? null;
+}
+function writeSetting(key: string, value: string | null) {
+  const all = readJsonFile<Record<string, string>>(settingsFile(), {});
+  if (value === null) delete all[key];
+  else all[key] = value;
+  writeJsonFile(settingsFile(), all);
+}
+
+route('PUT', '/api/v1/settings/connections/github', async ({ req }) => {
+  const body = await readJson(req);
+  if (body.token === null) {
+    deleteSecret('github.token');
+    audit({ action: 'settings.github.disconnect', outcome: 'ok' });
+    return { connected: false };
+  }
+  const token = str(body.token, 'token', { max: 300, pattern: /^[A-Za-z0-9_]+$/ });
+  const user = await githubUser(token);
+  setSecret('github.token', token);
+  audit({ action: 'settings.github.connect', outcome: 'ok', detail: { login: user.login } });
+  return { connected: true, login: user.login };
+});
+
+route('PUT', '/api/v1/settings/connections/vercel', async ({ req }) => {
+  const body = await readJson(req);
+  if (body.token === null) {
+    deleteSecret('vercel.token');
+    writeSetting('vercel.teamId', null);
+    audit({ action: 'settings.vercel.disconnect', outcome: 'ok' });
+    return { connected: false };
+  }
+  const token = str(body.token, 'token', { max: 300, pattern: /^[A-Za-z0-9_-]+$/ });
+  const teamId = str(body.teamId, 'teamId', { optional: true, max: 100, pattern: /^[A-Za-z0-9_-]+$/ }) || null;
+  setSecret('vercel.token', token);
+  writeSetting('vercel.teamId', teamId);
+  try {
+    await listVercelProjects(teamId);
+  } catch (error) {
+    deleteSecret('vercel.token');
+    throw error;
+  }
+  audit({ action: 'settings.vercel.connect', outcome: 'ok', detail: { teamId } });
+  return { connected: true, teamId };
+});
+
+route('GET', '/api/v1/settings/sessions', ({ principal }) => listSessions(principal.kind === 'session' ? principal.sessionId : undefined));
+route('POST', '/api/v1/settings/sessions/revoke-all', () => {
+  const count = signOutEverywhere();
+  audit({ action: 'auth.revoke_all', outcome: 'ok', detail: { count } });
+  return { revoked: count };
+});
+
+route('GET', '/api/v1/audit', ({ query }) => ({ entries: readAudit({ projectId: query.get('projectId') ?? undefined, limit: Math.min(Number(query.get('limit')) || 100, 500) }), chain: verifyAudit() }));
+route('GET', '/api/v1/governance', () => governanceInfo());
+
+/* ------------------------------------------------------------------ GitHub */
+
+route('GET', '/api/v1/github/repos', async ({ query }) => ({ repos: await listRepos(query.get('q') ?? '') }));
+route('POST', '/api/v1/github/import', async ({ req }) => {
+  const body = await readJson(req);
+  const fullName = str(body.fullName, 'fullName', { max: 140 });
+  const baseBranch = str(body.baseBranch, 'baseBranch', { optional: true, max: 120 }) || undefined;
+  const agent = body.agent === 'codex' ? 'codex' : 'claude';
+  const job = startJob('import', 'import', (log) => importRepository({ fullName, baseBranch, agent }, log), { exclusiveKey: `import:${fullName}`, detail: { fullName, baseBranch } });
+  return { jobId: job.id };
+});
+
+/* ---------------------------------------------------------------- projects */
+
+route('GET', '/api/v1/projects', async () => ({ projects: await listProjects() }));
+route('GET', '/api/v1/projects/:id', async (ctx) => {
+  const id = pid(ctx);
+  return { project: await getProject(id), activeRun: activeRun(id) };
+});
+route('PATCH', '/api/v1/projects/:id', async (ctx) => {
+  const id = pid(ctx);
+  const body = await readJson(ctx.req);
+  const meta = readMeta(id);
+  const settings = { ...meta.settings };
+  if (body.agent !== undefined) {
+    if (!AGENTS.has(String(body.agent))) throw new HttpError(400, 'agent must be claude or codex', 'invalid');
+    settings.agent = body.agent as Agent;
+  }
+  if (body.model !== undefined) settings.model = body.model === null ? null : str(body.model, 'model', { pattern: MODEL });
+  if (body.effort !== undefined) {
+    if (body.effort !== null && !EFFORTS.includes(body.effort as (typeof EFFORTS)[number])) throw new HttpError(400, 'Unknown effort', 'invalid');
+    settings.effort = (body.effort as string | null) ?? null;
+  }
+  if (body.autoRepair !== undefined) settings.autoRepair = Math.max(0, Math.min(2, Number(body.autoRepair) || 0));
+  writeMeta({ ...meta, settings });
+  if (body.agent !== undefined || body.model !== undefined) {
+    await engine(`/api/projects/${id}`, { method: 'PUT', body: { preferredCli: settings.agent, selectedModel: settings.model ?? undefined } }).catch(() => undefined);
+  }
+  return { settings };
+});
+route('POST', '/api/v1/projects/:id/profile', (ctx) => ({ profile: refreshProfile(pid(ctx)) }));
+
+/* -------------------------------------------------------------------- runs */
+
+route('POST', '/api/v1/projects/:id/runs', async (ctx) => {
+  const id = pid(ctx);
+  const body = await readJson(ctx.req, 40 * 1024 * 1024);
+  const mode = body.mode === 'plan' ? 'plan' : body.mode === 'build' ? 'build' : null;
+  if (!mode) throw new HttpError(400, 'mode must be plan or build', 'invalid');
+  const meta = readMeta(id);
+  const agent = (body.agent ?? meta.settings.agent) as Agent;
+  if (!AGENTS.has(agent)) throw new HttpError(400, 'agent must be claude or codex', 'invalid');
+  const model = body.model === undefined ? meta.settings.model : body.model === null ? null : str(body.model, 'model', { pattern: MODEL });
+  const effort = body.effort === undefined ? meta.settings.effort : (body.effort as string | null);
+  if (effort !== null && !EFFORTS.includes(effort as (typeof EFFORTS)[number])) throw new HttpError(400, 'Unknown effort', 'invalid');
+  const images = Array.isArray(body.images) ? body.images.slice(0, 6).map((image: Record<string, unknown>, index: number) => ({
+    name: str(image.name ?? `image-${index + 1}`, 'image name', { max: 80 }),
+    base64: str(image.base64, 'image data', { max: 12 * 1024 * 1024, pattern: /^[A-Za-z0-9+/=]+$/ }),
+    mimeType: str(image.mimeType, 'image type', { pattern: /^image\/(png|jpeg|gif|webp)$/ }),
+  })) : [];
+  const selection = body.selection && typeof body.selection === 'object' ? {
+    selector: str((body.selection as Record<string, unknown>).selector, 'selector', { max: 400 }),
+    tag: str((body.selection as Record<string, unknown>).tag, 'tag', { max: 40 }),
+    text: str((body.selection as Record<string, unknown>).text, 'text', { optional: true, max: 200 }),
+    route: str((body.selection as Record<string, unknown>).route, 'route', { optional: true, max: 300 }) || '/',
+  } : null;
+  const prompt = str(body.prompt, 'prompt', { max: 40_000 });
+  writeMeta({ ...meta, settings: { ...meta.settings, agent, model, effort } });
+  const run = await startRun(id, { prompt, mode: mode as RunMode, agent, model, effort, images, selection });
+  return { run };
+});
+route('GET', '/api/v1/projects/:id/runs', (ctx) => ({ runs: listRuns(pid(ctx)), active: activeRun(pid(ctx)) }));
+route('POST', '/api/v1/projects/:id/runs/stop', (ctx) => stopRun(pid(ctx)));
+route('GET', '/api/v1/projects/:id/messages', async (ctx) => {
+  const id = pid(ctx);
+  const limit = String(Math.min(Math.max(Number(ctx.query.get('limit')) || 80, 1), 300));
+  const offset = String(Math.max(Number(ctx.query.get('offset')) || 0, 0));
+  const { status, body } = await engineRequest(`/api/chat/${id}/messages`, { query: { limit, offset, order: 'latest' } });
+  const record = (body ?? {}) as { data?: unknown[]; totalCount?: number; pagination?: { hasMore?: boolean }; error?: string };
+  if (status >= 400) throw new HttpError(status, record.error ?? 'Could not load messages', 'engine_error');
+  // The engine returns the newest page already in chronological order; sort defensively anyway
+  const messages = [...((record.data ?? []) as Array<{ createdAt?: string }>)].sort((a, b) => String(a.createdAt ?? '').localeCompare(String(b.createdAt ?? '')));
+  return { messages, totalCount: record.totalCount ?? 0, hasMore: Boolean(record.pagination?.hasMore) };
+});
+
+/* Event stream: engine events and gateway events for one project, as SSE */
+route('GET', '/api/v1/projects/:id/events', (ctx) => {
+  const id = pid(ctx);
+  const { req, res } = ctx;
+  res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+  res.write(`retry: 3000\n\n`);
+  const send = (source: string, payload: string) => {
+    if (!res.writableEnded) res.write(`event: ${source}\ndata: ${payload}\n\n`);
+  };
+  const controller = new AbortController();
+  const unsubscribe = subscribe(id, (event) => send('gateway', JSON.stringify(event)));
+  void (async () => {
+    while (!controller.signal.aborted) {
+      await followEngineEvents(id, (_event, raw) => send('engine', raw), controller.signal);
+      if (controller.signal.aborted) break;
+      send('gateway', JSON.stringify({ type: 'engine.reconnecting', projectId: id, data: {}, at: new Date().toISOString() }));
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+    }
+  })();
+  const keepAlive = setInterval(() => res.write(`: keep-alive\n\n`), 20_000);
+  req.on('close', () => {
+    controller.abort();
+    unsubscribe();
+    clearInterval(keepAlive);
+  });
+  return undefined;
+}, true);
+
+/* ------------------------------------------------------------------- files */
+
+route('GET', '/api/v1/projects/:id/tree', (ctx) => engine(`/api/repo/${pid(ctx)}/tree`, { query: { dir: ctx.query.get('dir') ?? undefined, path: ctx.query.get('path') ?? undefined, depth: ctx.query.get('depth') ?? undefined } }));
+route('GET', '/api/v1/projects/:id/file', (ctx) => engine(`/api/repo/${pid(ctx)}/file`, { query: { path: str(ctx.query.get('path'), 'path', { max: 500 }) } }));
+route('PUT', '/api/v1/projects/:id/file', async (ctx) => {
+  const id = pid(ctx);
+  const body = await readJson(ctx.req, 8 * 1024 * 1024);
+  const filePath = str(body.path, 'path', { max: 500 });
+  if (/^\.git(\/|$)/.test(filePath)) throw new HttpError(403, 'Editing .git is not allowed', 'forbidden');
+  if (typeof body.content !== 'string') throw new HttpError(400, 'content must be text', 'invalid');
+  if (activeRun(id)) throw new HttpError(409, 'An agent is running. Save after it finishes so its checkpoint stays clean.', 'busy');
+  const result = await engine(`/api/repo/${id}/file`, { method: 'PUT', query: { path: filePath }, body: { content: body.content, path: filePath } });
+  // Owner edits get their own commit on the working branch instead of riding along in the next agent checkpoint
+  let commit: string | null = null;
+  const meta = readMeta(id);
+  if (meta.source === 'github') {
+    const dir = projectDir(id);
+    if (!isProtectedBranch(await currentBranch(dir), meta.repo?.defaultBranch ?? null)) {
+      await gitOk(dir, ['add', '--', filePath]);
+      const staged = await gitOk(dir, ['diff', '--cached', '--name-only']);
+      if (staged) {
+        await gitOk(dir, ['commit', '-q', '-m', `Edit ${filePath}`, '--', filePath]);
+        commit = await gitOk(dir, ['rev-parse', 'HEAD']);
+      }
+    }
+  }
+  audit({ action: 'file.save', projectId: id, outcome: 'ok', detail: { path: filePath, bytes: body.content.length, commit } });
+  return { ...(result as Record<string, unknown>), commit };
+});
+route('GET', '/api/v1/projects/:id/search', (ctx) => engine(`/api/repo/${pid(ctx)}/search`, { query: { q: str(ctx.query.get('q'), 'q', { max: 200 }) } }));
+
+/* --------------------------------------------------------------------- git */
+
+route('GET', '/api/v1/projects/:id/git/status', async (ctx) => {
+  const id = pid(ctx);
+  const meta = readMeta(id);
+  return branchStatus(projectDir(id), meta.baseBranch, meta.repo?.defaultBranch ?? null);
+});
+route('GET', '/api/v1/projects/:id/git/diff', async (ctx) => {
+  const id = pid(ctx);
+  const meta = readMeta(id);
+  const dir = projectDir(id);
+  const against = ctx.query.get('against') ?? 'base';
+  let ref = 'HEAD';
+  if (against === 'base' && meta.baseBranch) {
+    const status = await branchStatus(dir, meta.baseBranch, meta.repo?.defaultBranch ?? null);
+    ref = status.mergeBase ?? 'HEAD';
+  } else if (/^[0-9a-f]{7,40}$/.test(against)) {
+    ref = against;
+  }
+  return { ref, ...(await diffAgainst(dir, ref)) };
+});
+route('GET', '/api/v1/projects/:id/checkpoints', (ctx) => engine(`/api/projects/${pid(ctx)}/history`, { query: { limit: '50' } }));
+route('GET', '/api/v1/projects/:id/checkpoints/:sha/diff', (ctx) => {
+  if (!/^[0-9a-f]{7,40}$/.test(ctx.params.sha)) throw new HttpError(400, 'Invalid commit', 'invalid');
+  return engine(`/api/projects/${pid(ctx)}/history/${ctx.params.sha}/diff`);
+});
+route('POST', '/api/v1/projects/:id/checkpoints/restore', async (ctx) => {
+  const id = pid(ctx);
+  const body = await readJson(ctx.req);
+  const sha = str(body.sha, 'sha', { pattern: /^[0-9a-f]{7,40}$/ });
+  if (activeRun(id)) throw new HttpError(409, 'Stop the running agent before restoring.', 'busy');
+  const result = await engine(`/api/projects/${id}/history/restore`, { method: 'POST', body: { sha } });
+  audit({ action: 'checkpoint.restore', projectId: id, outcome: 'ok', detail: { sha } });
+  return result;
+});
+route('POST', '/api/v1/projects/:id/git/branch', async (ctx) => {
+  const id = pid(ctx);
+  if (activeRun(id)) throw new HttpError(409, 'Stop the running agent first.', 'busy');
+  const body = await readJson(ctx.req);
+  const label = str(body.label, 'label', { optional: true, max: 60 }) || 'session';
+  const result = await startWorkingBranch(id, label);
+  audit({ action: 'git.branch', projectId: id, outcome: 'ok', detail: result });
+  return result;
+});
+route('POST', '/api/v1/projects/:id/git/fetch', async (ctx) => {
+  const id = pid(ctx);
+  const meta = readMeta(id);
+  if (!meta.baseBranch) throw new HttpError(409, 'No base branch', 'no_base');
+  await gitOk(projectDir(id), ['fetch', '--quiet', 'origin', `${meta.baseBranch}:refs/remotes/origin/${meta.baseBranch}`], { token: githubToken(), timeoutMs: 180_000 });
+  return branchStatus(projectDir(id), meta.baseBranch, meta.repo?.defaultBranch ?? null);
+});
+
+async function pushPlan(id: string) {
+  const meta = readMeta(id);
+  if (meta.source !== 'github' || !meta.repo) throw new HttpError(409, 'Only projects imported from GitHub can be pushed from here.', 'not_github');
+  const dir = projectDir(id);
+  const branch = await currentBranch(dir);
+  const extra = (await isBranchProtected(meta.repo.fullName, branch).catch(() => false)) ? [branch] : [];
+  if (isProtectedBranch(branch, meta.repo.defaultBranch, extra)) throw new HttpError(403, `${branch} is protected and is never pushed from the workspace.`, 'protected_branch');
+  const status = await branchStatus(dir, meta.baseBranch, meta.repo.defaultBranch);
+  if (status.uncommitted.length) throw new HttpError(409, 'There are uncommitted changes. Wait for the run to checkpoint them.', 'dirty');
+  return { meta, branch, status, extra };
+}
+
+route('POST', '/api/v1/projects/:id/git/push/approval', async (ctx) => {
+  const id = pid(ctx);
+  const { meta, branch, status } = await pushPlan(id);
+  return requestApproval('git.push', id, { branch, head: status.head }, [
+    `Push ${branch} to github.com/${meta.repo!.fullName}.`,
+    `${status.ahead} commit(s) ahead of ${meta.baseBranch}. Head ${status.head?.slice(0, 7)}.`,
+    'Plain push only: if GitHub has commits this workspace lacks, the push is refused and nothing is overwritten.',
+    `${meta.repo!.defaultBranch} is not touched. Merging stays on GitHub.`,
+  ], `push ${branch}`);
+});
+route('POST', '/api/v1/projects/:id/git/push', async (ctx) => {
+  const id = pid(ctx);
+  const body = await readJson(ctx.req);
+  const { meta, branch, status, extra } = await pushPlan(id);
+  consumeApproval(body.approvalId, body.confirm, 'git.push', id, { branch, head: status.head });
+  const job = startJob('push', id, async (log) => {
+    const result = await pushWorkingBranch(projectDir(id), meta.repo!.defaultBranch, githubToken(), extra, (line) => log(line));
+    log(`Pushed ${result.branch} at ${result.head?.slice(0, 7)}.`);
+    return { ...result, compareUrl: `${meta.repo!.htmlUrl}/compare/${encodeURIComponent(meta.baseBranch ?? meta.repo!.defaultBranch)}...${encodeURIComponent(result.branch)}` };
+  }, { exclusiveKey: `push:${id}`, detail: { branch } });
+  return { jobId: job.id };
+});
+route('POST', '/api/v1/projects/:id/git/pull-request', async (ctx) => {
+  const id = pid(ctx);
+  const body = await readJson(ctx.req);
+  const meta = readMeta(id);
+  if (!meta.repo) throw new HttpError(409, 'Not a GitHub project', 'not_github');
+  const branch = await currentBranch(projectDir(id));
+  const title = str(body.title, 'title', { max: 200 });
+  const description = str(body.body, 'body', { optional: true, max: 20_000 });
+  const pr = await openPullRequest(meta.repo.fullName, branch, meta.baseBranch ?? meta.repo.defaultBranch, title, `${description}\n\nOpened as a draft from the private workspace.`);
+  audit({ action: 'github.pull_request', projectId: id, outcome: 'ok', detail: { branch, pr } });
+  return pr;
+});
+
+/* ----------------------------------------------------------------- preview */
+
+async function previewStatus(ctx: Ctx, id: string) {
+  const status = await engine<{ url?: string | null; port?: number | null; status?: string }>(`/api/projects/${id}/preview/status`);
+  const port = typeof status.port === 'number' ? status.port : status.url ? Number(new URL(status.url).port) : null;
+  let proxyUrl: string | null = null;
+  if (port && (status.status === 'running' || status.status === 'starting')) {
+    const proxyPort = await ensurePreviewProxy(id, port);
+    proxyUrl = `${previewOrigin(ctx.req, proxyPort)}/`;
+  } else if (previewProxyPort(id)) {
+    closePreviewProxy(id);
+  }
+  return { ...status, url: proxyUrl, enginePort: port };
+}
+route('GET', '/api/v1/projects/:id/preview', (ctx) => previewStatus(ctx, pid(ctx)));
+route('POST', '/api/v1/projects/:id/preview/start', async (ctx) => {
+  const id = pid(ctx);
+  await engine(`/api/projects/${id}/preview/start`, { method: 'POST', timeoutMs: 15 * 60_000 });
+  return previewStatus(ctx, id);
+});
+route('POST', '/api/v1/projects/:id/preview/stop', async (ctx) => {
+  const id = pid(ctx);
+  closePreviewProxy(id);
+  return engine(`/api/projects/${id}/preview/stop`, { method: 'POST' });
+});
+route('GET', '/api/v1/projects/:id/preview/logs', (ctx) => engine(`/api/projects/${pid(ctx)}/preview/logs`));
+route('POST', '/api/v1/projects/:id/install', (ctx) => engine(`/api/projects/${pid(ctx)}/install-dependencies`, { method: 'POST', timeoutMs: 15 * 60_000 }));
+route('POST', '/api/v1/projects/:id/diagnostics/typecheck', (ctx) => engine(`/api/projects/${pid(ctx)}/check`, { method: 'POST', timeoutMs: 180_000 }));
+
+/* ------------------------------------------------------------------ Vercel */
+
+function vercelTeam() {
+  return readSetting('vercel.teamId');
+}
+route('GET', '/api/v1/projects/:id/vercel', async (ctx) => {
+  const id = pid(ctx);
+  const meta = readMeta(id);
+  if (!vercelToken()) return { connected: false, linked: null, deployments: [] };
+  const deployments = meta.vercel ? await listDeployments(meta.vercel.projectId, meta.vercel.teamId) : [];
+  return { connected: true, linked: meta.vercel, deployments };
+});
+route('GET', '/api/v1/vercel/projects', async ({ query }) => ({ projects: await listVercelProjects(vercelTeam(), query.get('q') ?? '') }));
+route('POST', '/api/v1/projects/:id/vercel/link', async (ctx) => {
+  const id = pid(ctx);
+  const body = await readJson(ctx.req);
+  const meta = readMeta(id);
+  if (!meta.repo) throw new HttpError(409, 'Vercel deploys from GitHub; import the project from GitHub first.', 'not_github');
+  const teamId = vercelTeam();
+  const project = body.create === true
+    ? await createVercelProject(str(body.name, 'name', { max: 100, pattern: /^[a-z0-9._-]+$/ }), meta.repo.fullName, null, teamId)
+    : await getVercelProject(str(body.projectId, 'projectId', { max: 100 }), teamId);
+  if (project.link?.repo && `${project.link.org}/${project.link.repo}`.toLowerCase() !== meta.repo.fullName.toLowerCase()) {
+    throw new HttpError(409, `That Vercel project builds ${project.link.org}/${project.link.repo}, not ${meta.repo.fullName}.`, 'mismatch');
+  }
+  writeMeta({ ...meta, vercel: { projectId: project.id, projectName: project.name, teamId, linkedAt: new Date().toISOString() } });
+  audit({ action: 'vercel.link', projectId: id, outcome: 'ok', detail: { vercelProject: project.name } });
+  return { linked: readMeta(id).vercel };
+});
+
+async function deployPlan(id: string, target: 'preview' | 'production') {
+  const meta = readMeta(id);
+  if (!meta.repo || !meta.vercel) throw new HttpError(409, 'Link a Vercel project first.', 'not_linked');
+  const dir = projectDir(id);
+  const ref = target === 'production' ? meta.repo.defaultBranch : await currentBranch(dir);
+  if (target === 'preview') {
+    const status = await branchStatus(dir, meta.baseBranch, meta.repo.defaultBranch);
+    if (status.upstream === null || (status.unpushed ?? 0) > 0) throw new HttpError(409, 'Push the working branch first. Vercel builds what is on GitHub.', 'not_pushed');
+  }
+  return { meta, ref };
+}
+route('POST', '/api/v1/projects/:id/vercel/deploy/approval', async (ctx) => {
+  const id = pid(ctx);
+  const body = await readJson(ctx.req);
+  const target = body.target === 'production' ? 'production' : 'preview';
+  const { meta, ref } = await deployPlan(id, target);
+  const summary = target === 'production'
+    ? [`PRODUCTION deploy of ${meta.repo!.fullName}@${ref} to Vercel project ${meta.vercel!.projectName}.`, `Production ships ${ref} exactly as it is on GitHub: merge your pull request there first.`, 'Live visitors get this build as soon as it is ready.']
+    : [`Preview deploy of ${meta.repo!.fullName}@${ref} to Vercel project ${meta.vercel!.projectName}.`, 'Creates a separate preview URL. Production is not affected.'];
+  return requestApproval(target === 'production' ? 'vercel.deploy_production' : 'vercel.deploy_preview', id, { ref, target }, summary, target === 'production' ? `deploy ${meta.vercel!.projectName} to production` : `deploy ${ref}`);
+});
+route('POST', '/api/v1/projects/:id/vercel/deploy', async (ctx) => {
+  const id = pid(ctx);
+  const body = await readJson(ctx.req);
+  const target = body.target === 'production' ? 'production' : 'preview';
+  const { meta, ref } = await deployPlan(id, target);
+  consumeApproval(body.approvalId, body.confirm, target === 'production' ? 'vercel.deploy_production' : 'vercel.deploy_preview', id, { ref, target });
+  const job = startJob(`deploy-${target}`, id, async (log) => {
+    const repoId = await githubRepoId(meta.repo!.fullName, githubToken());
+    let deployment = await deployFromGit({ name: meta.vercel!.projectName, repoId }, ref, target, meta.vercel!.teamId);
+    log(`Deployment ${deployment.id} created (${deployment.state}). ${deployment.url ?? ''}`);
+    const deadline = Date.now() + 20 * 60_000;
+    while (!['READY', 'ERROR', 'CANCELED'].includes(deployment.state) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 5000));
+      deployment = await getDeployment(deployment.id, meta.vercel!.teamId);
+      log(`State: ${deployment.state}`);
+    }
+    if (deployment.state !== 'READY') throw new Error(`Deployment ended in ${deployment.state}${deployment.errorMessage ? `: ${deployment.errorMessage}` : ''}`);
+    return deployment;
+  }, { exclusiveKey: `deploy:${id}`, detail: { target, ref } });
+  return { jobId: job.id };
+});
+
+/* ---------------------------------------------------------------- database */
+
+route('GET', '/api/v1/projects/:id/database', (ctx) => databaseInfo(pid(ctx)));
+route('PUT', '/api/v1/projects/:id/database/target', async (ctx) => {
+  const id = pid(ctx);
+  const body = await readJson(ctx.req);
+  setTarget(id, {
+    url: str(body.url, 'url', { optional: true, max: 200 }) || undefined,
+    serviceKey: str(body.serviceKey, 'serviceKey', { optional: true, max: 2000 }) || undefined,
+    dbUrl: str(body.dbUrl, 'dbUrl', { optional: true, max: 2000 }) || undefined,
+    clear: body.clear === true,
+  });
+  audit({ action: 'database.target', projectId: id, outcome: 'ok', detail: { url: body.url ?? null, serviceKeySet: Boolean(body.serviceKey), dbUrlSet: Boolean(body.dbUrl), cleared: body.clear === true } });
+  return databaseInfo(id);
+});
+route('POST', '/api/v1/projects/:id/database/sources', async (ctx) => {
+  const id = pid(ctx);
+  const source = await uploadSource(id, ctx.req, String(ctx.req.headers['x-filename'] ?? ''));
+  audit({ action: 'database.upload', projectId: id, outcome: 'ok', detail: { sourceId: source.id, kind: source.kind, bytes: source.bytes, sha256: source.sha256 } });
+  return { source };
+}, true);
+route('DELETE', '/api/v1/projects/:id/database/sources/:source', (ctx) => {
+  deleteSource(pid(ctx), ctx.params.source);
+  return { deleted: true };
+});
+route('POST', '/api/v1/projects/:id/database/steps/:step/approval', async (ctx) => {
+  const id = pid(ctx);
+  const body = await readJson(ctx.req);
+  const sourceId = typeof body.sourceId === 'string' ? body.sourceId : null;
+  const step = ctx.params.step;
+  const { summary, phrase } = planStep(id, step, sourceId);
+  return requestApproval(step === 'apply_migrations' ? 'database.apply_migrations' : 'database.restore', id, { step, sourceId }, summary, phrase);
+});
+route('POST', '/api/v1/projects/:id/database/steps/:step', async (ctx) => {
+  const id = pid(ctx);
+  const body = await readJson(ctx.req);
+  const sourceId = typeof body.sourceId === 'string' ? body.sourceId : null;
+  const step = ctx.params.step;
+  planStep(id, step, sourceId);
+  consumeApproval(body.approvalId, body.confirm, step === 'apply_migrations' ? 'database.apply_migrations' : 'database.restore', id, { step, sourceId });
+  const job = startJob(`database-${step}`, id, (log) => runStep(id, step, sourceId, log), { exclusiveKey: `database:${id}`, detail: { step, sourceId } });
+  return { jobId: job.id };
+});
+route('POST', '/api/v1/projects/:id/database/verify', async (ctx) => {
+  const id = pid(ctx);
+  const body = await readJson(ctx.req);
+  return { tables: await verifyRows(id, str(body.sourceId, 'sourceId', { max: 60 })) };
+});
+
+/* ---------------------------------------------------------------- jobs */
+
+route('GET', '/api/v1/jobs/:job', (ctx) => getJob(ctx.params.job));
+route('GET', '/api/v1/jobs', (ctx) => ({ jobs: listJobs(ctx.query.get('projectId') ?? undefined) }));
+
+/* ---------------------------------------------------------------- dispatch */
+
+export async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
+  const method = req.method ?? 'GET';
+  try {
+    if (url.pathname === '/api/v1/auth/session' && method === 'GET') {
+      const principal = authenticate(req);
+      return sendJson(res, 200, { authenticated: Boolean(principal), ownerConfigured: ownerConfigured(), engine: { ok: engineHealth().ok } });
+    }
+    if (url.pathname === '/api/v1/auth/login' && method === 'POST') {
+      if (req.headers['x-workbench'] !== '1') throw new HttpError(403, 'Missing X-Workbench header', 'csrf');
+      const body = await readJson(req, 4096);
+      login(req, res, String(body.passphrase ?? ''));
+      return sendJson(res, 200, { authenticated: true });
+    }
+    if (url.pathname === '/api/v1/auth/logout' && method === 'POST') {
+      logout(req, res);
+      return sendJson(res, 200, { authenticated: false });
+    }
+
+    const principal = authenticate(req);
+    if (!principal) throw new HttpError(401, 'Sign in required', 'unauthenticated');
+    if (method !== 'GET' && method !== 'HEAD') assertSameOriginWrite(req, principal);
+
+    for (const candidate of routes) {
+      if (candidate.method !== method) continue;
+      const match = candidate.pattern.exec(url.pathname);
+      if (!match) continue;
+      const params: Record<string, string> = {};
+      candidate.keys.forEach((key, index) => (params[key] = decodeURIComponent(match[index + 1])));
+      const result = await candidate.handler({ req, res, params, query: url.searchParams, principal });
+      if (!candidate.raw || result !== undefined) {
+        if (!res.headersSent) sendJson(res, 200, result ?? { ok: true });
+      }
+      return;
+    }
+    throw new HttpError(404, 'No such endpoint', 'not_found');
+  } catch (error) {
+    if (error instanceof HttpError) {
+      return sendJson(res, error.status, { error: error.message, code: error.code, details: error.details ?? null });
+    }
+    console.error('[gateway] unhandled', error);
+    return sendJson(res, 500, { error: 'Internal error', code: 'internal' });
+  }
+}

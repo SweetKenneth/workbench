@@ -1,0 +1,56 @@
+From 38a841db716bf5b5db059915f8af14a36c38b368 Mon Sep 17 00:00:00 2001
+From: Workbench <workbench@local>
+Date: Mon, 30 Nov 2026 02:53:34 -0600
+Subject: [PATCH 6/7] workbench: check the Codex device sign-in page and code
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01FVrGD3yryCxGuaqcuej9Sj
+---
+ scripts/check-agent-auth.cjs | 14 +++++++++-----
+ 1 file changed, 9 insertions(+), 5 deletions(-)
+
+diff --git a/scripts/check-agent-auth.cjs b/scripts/check-agent-auth.cjs
+index 0a6a62b..718c4eb 100644
+--- a/scripts/check-agent-auth.cjs
++++ b/scripts/check-agent-auth.cjs
+@@ -8,6 +8,9 @@ const { load } = require('./load-ts.cjs');
+ 
+ const CODEX_URL = 'https://auth.openai.com/oauth/authorize?response_type=code&client_id=app_test&redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fauth%2Fcallback&state=test';
+ // codex login writes this to stderr, starting with its local callback server
++// Workbench: what codex 0.172 prints for `codex login --device-auth` (colours included)
++const CODEX_DEVICE_URL = 'https://auth.openai.com/codex/device';
++const CODEX_DEVICE_OUTPUT = '\nWelcome to Codex [v\u001b[90m0.172.0\u001b[0m]\n\nFollow these steps to sign in with ChatGPT using device code authorization:\n\n1. Open this link in your browser and sign in to your account\n   \u001b[94m' + CODEX_DEVICE_URL + '\u001b[0m\n\n2. Enter this one-time code \u001b[90m(expires in 15 minutes)\u001b[0m\n   \u001b[94mQ7RZ-4KD2M\u001b[0m\n';
+ const CODEX_LOGIN_OUTPUT = 'Starting local login server on http://localhost:1455.\nIf your browser did not open, navigate to this URL to authenticate:\n\n' + CODEX_URL + '\n\nOn a remote or headless machine? Use codex login --device-auth instead.\n';
+ // claude auth login prints a short link to a sign-in page that ends with a code to paste back
+ const CLAUDE_URL = 'https://claude.ai/oauth/authorize?test-short-link-token';
+@@ -59,8 +62,8 @@ writeFakeCli('codex', [
+   "  console.log('Logged in using ChatGPT');",
+   '  process.exit(0);',
+   '}',
+-  "if (args !== 'login') process.exit(2);",
+-  'process.stderr.write(' + JSON.stringify(CODEX_LOGIN_OUTPUT) + ');',
++  "if (args !== 'login' && args !== 'login --device-auth') process.exit(2);",
++  "process.stderr.write(args === 'login' ? " + JSON.stringify(CODEX_LOGIN_OUTPUT) + ' : ' + JSON.stringify(CODEX_DEVICE_OUTPUT) + ');',
+   "fs.writeFileSync(path.join(process.env.FAKE_AGENT_DIR, 'codex.pid'), String(process.pid));",
+   'setInterval(() => {}, 1000);',
+ ]);
+@@ -199,12 +202,13 @@ async function main() {
+   console.log('PASS sign-in status of all four agents');
+ 
+   assert.equal((await auth.startAgentSignIn('codex')).state, 'waiting');
+-  await waitFor(() => auth.getAgentSignIn('codex').url, 'the Codex sign-in page');
+-  assert.equal(auth.getAgentSignIn('codex').url, CODEX_URL);
++  await waitFor(() => auth.getAgentSignIn('codex').userCode, 'the Codex sign-in page');
++  assert.equal(auth.getAgentSignIn('codex').url, CODEX_DEVICE_URL);
++  assert.equal(auth.getAgentSignIn('codex').userCode, 'Q7RZ-4KD2M');
+   const codexPid = Number(await waitFor(() => fs.existsSync(path.join(bin, 'codex.pid')) && readFake('codex.pid'), 'codex login to start'));
+   assert.equal(auth.cancelAgentSignIn('codex').state, 'cancelled');
+   await waitFor(() => !isRunning(codexPid), 'Cancel to stop codex login');
+-  console.log('PASS Codex sign-in shows its sign-in page and Cancel stops codex login');
++  console.log('PASS Codex device sign-in shows its page and one-time code, and Cancel stops codex login');
+ 
+   assert.equal((await auth.startAgentSignIn('claude')).needsCode, true);
+   await waitFor(() => auth.getAgentSignIn('claude').state !== 'waiting', 'Claude sign-in to finish');
+-- 
+2.43.0
+

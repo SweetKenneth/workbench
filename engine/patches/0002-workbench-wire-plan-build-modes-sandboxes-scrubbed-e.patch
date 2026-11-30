@@ -1,0 +1,686 @@
+From 9fb6f585ef2611f560a43276d57ae439e2a2b7da Mon Sep 17 00:00:00 2001
+From: Workbench <workbench@local>
+Date: Mon, 30 Nov 2026 02:18:02 -0600
+Subject: [PATCH 2/7] workbench: wire plan/build modes, sandboxes, scrubbed env
+ and imported-repo protections into upstream files
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01FVrGD3yryCxGuaqcuej9Sj
+---
+ app/api/chat/[project_id]/act/route.ts | 53 +++++++++-----
+ lib/constants/claudeModels.ts          |  9 ++-
+ lib/constants/cliModels.ts             |  9 ++-
+ lib/constants/codexModels.ts           |  5 ++
+ lib/services/cli/claude.ts             | 97 ++++++++++++++++++--------
+ lib/services/cli/codex.ts              | 75 ++++++++++++++++----
+ lib/services/git.ts                    | 38 +++++++---
+ lib/services/preview.ts                | 68 ++++++++++++++----
+ scripts/check-agent-runs.cjs           |  2 +
+ 9 files changed, 273 insertions(+), 83 deletions(-)
+
+diff --git a/app/api/chat/[project_id]/act/route.ts b/app/api/chat/[project_id]/act/route.ts
+index bb7375a..a331566 100644
+--- a/app/api/chat/[project_id]/act/route.ts
++++ b/app/api/chat/[project_id]/act/route.ts
+@@ -35,6 +35,7 @@ import {
+   markUserRequestAsProcessing,
+ } from '@/lib/services/user-requests';
+ import { getProjectKnowledge } from '@/lib/services/project-knowledge';
++import { isImportedRepo, normalizeRunMode } from '@/lib/workbench/policy';
+ 
+ interface RouteContext {
+   params: Promise<{ project_id: string }>;
+@@ -299,6 +300,12 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
+       );
+     }
+ 
++    // Workbench: plan runs never write; only Claude Code and Codex support them
++    const runMode = normalizeRunMode((body as Record<string, unknown>).mode ?? legacyBody['run_mode']);
++    if (!runMode) {
++      return NextResponse.json({ success: false, error: 'mode must be "plan" or "build"' }, { status: 400 });
++    }
++
+     const thinkingMode =
+       body.thinkingMode === true ||
+       legacyBody['thinking_mode'] === true ||
+@@ -315,6 +322,12 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
+     }
+     // Projects saved with a removed agent run on the default agent
+     const cliPreference = sanitizeActiveCli(requestedCli ?? project.preferredCli);
++    if (runMode === 'plan' && cliPreference !== 'claude' && cliPreference !== 'codex') {
++      return NextResponse.json(
++        { success: false, error: 'Plan mode is available for Claude Code and Codex only' },
++        { status: 400 },
++      );
++    }
+ 
+     const selectedModelRaw =
+       coerceString(body.selectedModel) ??
+@@ -349,10 +362,13 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
+       coerceString(legacyBody['request_id']) ??
+       generateProjectId();
+ 
++    // Imported repositories are never scaffolded, whatever the client asks
+     const isInitialPrompt =
+-      body.isInitialPrompt === true ||
+-      legacyBody['is_initial_prompt'] === true ||
+-      legacyBody['is_initial_prompt'] === 'true';
++      (body.isInitialPrompt === true ||
++        legacyBody['is_initial_prompt'] === true ||
++        legacyBody['is_initial_prompt'] === 'true') &&
++      runMode === 'build' &&
++      !isImportedRepo(projectRoot);
+ 
+     const metadata =
+       processedImages.length > 0
+@@ -489,27 +505,25 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
+           selectedModel,
+           sessionId,
+           requestId,
+-          { reasoningEffort, checkpointSummary: storedInstruction },
++          { reasoningEffort, checkpointSummary: storedInstruction, mode: runMode },
+         ).catch((error) => {
+           console.error('[API] Failed to execute AI:', error);
+         });
+       } else {
+-        const executor =
++        const run =
+           cliPreference === 'codex'
+-            ? applyCodexChanges
+-            : cliPreference === 'gemini'
+-            ? applyGeminiChanges
+-            : applyOpenCodeChanges;
+-
+-        executor(
+-          project_id,
+-          projectPath,
+-          agentInstruction,
+-          selectedModel,
+-          sessionId,
+-          requestId,
+-          reasoningEffort,
+-        ).catch((error) => {
++            ? applyCodexChanges(project_id, projectPath, agentInstruction, selectedModel, sessionId, requestId, reasoningEffort, { mode: runMode })
++            : (cliPreference === 'gemini' ? applyGeminiChanges : applyOpenCodeChanges)(
++                project_id,
++                projectPath,
++                agentInstruction,
++                selectedModel,
++                sessionId,
++                requestId,
++                reasoningEffort,
++              );
++
++        run.catch((error) => {
+           console.error('[API] Failed to execute AI:', error);
+         });
+       }
+@@ -519,6 +533,7 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
+       success: true,
+       message: 'AI execution started',
+       requestId,
++      mode: runMode,
+       userMessageId: userMessage.id,
+       conversationId: conversationId ?? null,
+     });
+diff --git a/lib/constants/claudeModels.ts b/lib/constants/claudeModels.ts
+index 21af432..06f27f5 100644
+--- a/lib/constants/claudeModels.ts
++++ b/lib/constants/claudeModels.ts
+@@ -160,10 +160,17 @@ const CLAUDE_MODEL_ALIAS_MAP: Record<string, ClaudeModelId> = CLAUDE_MODEL_DEFIN
+   {} as Record<string, ClaudeModelId>
+ );
+ 
++// Workbench: models detected from the signed-in account (SDK supportedModels) may be
++// newer than this catalog. Well-formed ids pass through and the CLI validates them.
++const CLAUDE_PASSTHROUGH = /^(default|claude-[a-z0-9][a-z0-9.-]{1,60}(\[1m\])?)$/;
++
+ export function normalizeClaudeModelId(model?: string | null): ClaudeModelId {
+   if (!model) return CLAUDE_DEFAULT_MODEL;
+   const normalized = model.trim().toLowerCase().replace(/[\s_]+/g, '-');
+-  return CLAUDE_MODEL_ALIAS_MAP[normalized] ?? CLAUDE_DEFAULT_MODEL;
++  const known = CLAUDE_MODEL_ALIAS_MAP[normalized];
++  if (known) return known;
++  if (CLAUDE_PASSTHROUGH.test(normalized)) return normalized as ClaudeModelId;
++  return CLAUDE_DEFAULT_MODEL;
+ }
+ 
+ export function getClaudeModelDefinition(id: string): ClaudeModelDefinition | undefined {
+diff --git a/lib/constants/cliModels.ts b/lib/constants/cliModels.ts
+index 63a78a5..0229b7b 100644
+--- a/lib/constants/cliModels.ts
++++ b/lib/constants/cliModels.ts
+@@ -86,5 +86,12 @@ export function getModelDefinitionsForCli(cli: string | null | undefined): Model
+  */
+ export function getReasoningEffortsForModel(cli: string | null | undefined, model?: string | null): ReasoningEffort[] {
+   const modelId = normalizeModelId(cli, model);
+-  return getModelDefinitionsForCli(cli).find(definition => definition.id === modelId)?.reasoningEfforts ?? [];
++  const known = getModelDefinitionsForCli(cli).find(definition => definition.id === modelId);
++  if (known) return known.reasoningEfforts ?? [];
++  // Workbench: a detected model outside the catalog offers the levels its CLI accepts;
++  // the CLI rejects a level the model does not support.
++  const key = (cli ?? 'claude').toLowerCase();
++  if (key === 'claude' && modelId !== 'default') return ['low', 'medium', 'high', 'xhigh', 'max'];
++  if (key === 'codex' && modelId !== CODEX_DEFAULT_MODEL) return ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
++  return [];
+ }
+diff --git a/lib/constants/codexModels.ts b/lib/constants/codexModels.ts
+index 60cc696..eedd30b 100644
+--- a/lib/constants/codexModels.ts
++++ b/lib/constants/codexModels.ts
+@@ -69,6 +69,11 @@ export function normalizeCodexModelId(model?: string | null): string {
+     return trimmed;
+   }
+ 
++  // Workbench: slugs listed by `codex debug models` for the signed-in account pass through
++  if (/^gpt-[0-9][a-z0-9.-]{0,40}$/.test(lower) && !/^gpt-(4|5)(o|-mini|$)/.test(lower)) {
++    return lower;
++  }
++
+   // Retired ids such as gpt-5 or gpt-4o use the account default because ChatGPT sign-in rejects them
+   return CODEX_DEFAULT_MODEL;
+ }
+diff --git a/lib/services/cli/claude.ts b/lib/services/cli/claude.ts
+index 3dbe436..3186098 100644
+--- a/lib/services/cli/claude.ts
++++ b/lib/services/cli/claude.ts
+@@ -22,6 +22,17 @@ import {
+ } from '@/lib/services/user-requests';
+ import { activeRunRegistry } from './run-registry';
+ import { createAutoCheckpoint } from '@/lib/services/checkpoints';
++import {
++  BUILD_MODE_INSTRUCTIONS,
++  IMPORTED_REPO_INSTRUCTIONS,
++  PLAN_MODE_INSTRUCTIONS,
++  evaluateToolUse,
++  isImportedRepo,
++  maxTurnsFor,
++  scrubAgentEnv,
++  type RunMode,
++} from '@/lib/workbench/policy';
++import { capturePlanBaseline, verifyPlanLeftTreeClean } from '@/lib/workbench/plan-guard';
+ 
+ type ToolAction = 'Edited' | 'Created' | 'Read' | 'Deleted' | 'Generated' | 'Searched' | 'Executed';
+ 
+@@ -572,6 +583,8 @@ const toClaudeEffort = (value?: string): EffortLevel | undefined =>
+ export interface ClaudeExecutionOptions {
+   reasoningEffort?: ReasoningEffort;
+   checkpointSummary?: string;
++  /** Workbench: 'plan' never writes, 'build' edits inside the project only */
++  mode?: RunMode;
+ }
+ 
+ export async function executeClaude(
+@@ -595,7 +608,9 @@ export async function executeClaude(
+   console.log(`========================================\n`);
+ 
+   const configuredMaxTokens = Number(process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS);
+-  const claudeEnv: Record<string, string | undefined> = { ...process.env };
++  // Workbench: agents get a scrubbed environment, never the engine's secrets
++  const claudeEnv: Record<string, string | undefined> = scrubAgentEnv(process.env);
++  const runMode: RunMode = executionOptions?.mode === 'plan' ? 'plan' : 'build';
+   if (Number.isFinite(configuredMaxTokens) && configuredMaxTokens > 0) {
+     claudeEnv.CLAUDE_CODE_MAX_OUTPUT_TOKENS = String(Math.floor(configuredMaxTokens));
+   }
+@@ -739,24 +754,20 @@ export async function executeClaude(
+       await fs.mkdir(absoluteProjectPath, { recursive: true });
+     }
+ 
++    if (runMode === 'plan') {
++      capturePlanBaseline(absoluteProjectPath, requestId);
++    }
++
+     // Send ready notification via SSE
+     publishStatus('ready', 'Project verified. Starting AI...');
+ 
+     // Start Claude Agent SDK query
+     console.log(`[ClaudeService] 🤖 Querying Claude Agent SDK...`);
+     console.log(`[ClaudeService] 📁 Working Directory: ${absoluteProjectPath}`);
+-    const sdkOptions: Options = {
+-      cwd: absoluteProjectPath, // Work only in project folder (protects Claudable root)
+-      additionalDirectories: [absoluteProjectPath],
+-      model: resolvedModel,
+-      resume: sessionId, // Resume previous session
+-      permissionMode: 'bypassPermissions', // Auto-approve commands and edits
+-      allowDangerouslySkipPermissions: true,
+-      includePartialMessages: true,
+-      abortController,
+-      env: claudeEnv,
+-      ...(configuredEffort ? { effort: configuredEffort, thinking: { type: 'adaptive' } } : {}),
+-      systemPrompt: `You are an expert web developer building a Next.js application.
++    const importedRepo = isImportedRepo(absoluteProjectPath);
++    const baseSystemPrompt = importedRepo
++      ? IMPORTED_REPO_INSTRUCTIONS
++      : `You are an expert web developer building a Next.js application.
+ - Use Next.js 15 App Router
+ - Use TypeScript
+ - Use Tailwind CSS for styling
+@@ -766,7 +777,29 @@ export async function executeClaude(
+ - Keep all project files directly in the project root. Never scaffold frameworks into subdirectories (avoid commands like "mkdir new-app" or "create-next-app my-app"; run generators against the current directory instead).
+ - Never override ports or start your own development server processes. Rely on the managed preview service which assigns ports from the approved pool.
+ - When sharing a preview link, read the actual NEXT_PUBLIC_APP_URL (e.g. from .env/.env.local or project metadata) instead of assuming a default port.
+-- Prefer giving the user the live preview link that is actually running rather than written instructions.`,
++- Prefer giving the user the live preview link that is actually running rather than written instructions.`;
++    const sdkOptions: Options = {
++      cwd: absoluteProjectPath, // Work only in project folder (protects Claudable root)
++      additionalDirectories: [absoluteProjectPath],
++      model: resolvedModel,
++      resume: sessionId, // Resume previous session
++      // Workbench: no bypass. Plan runs are read-only, build runs auto-accept edits
++      // inside the project and every other tool call goes through the policy below.
++      permissionMode: runMode === 'plan' ? 'plan' : 'acceptEdits',
++      canUseTool: async (toolName, input) => {
++        const decision = evaluateToolUse(toolName, input as Record<string, unknown>, absoluteProjectPath, runMode);
++        if (decision.allow) {
++          return { behavior: 'allow', updatedInput: input as Record<string, unknown> };
++        }
++        console.warn(`[ClaudeService] Policy denied ${toolName}: ${decision.reason}`);
++        return { behavior: 'deny', message: decision.reason, interrupt: toolName === 'ExitPlanMode' };
++      },
++      maxTurns: maxTurnsFor(runMode),
++      includePartialMessages: true,
++      abortController,
++      env: claudeEnv,
++      ...(configuredEffort ? { effort: configuredEffort, thinking: { type: 'adaptive' } } : {}),
++      systemPrompt: `${baseSystemPrompt}\n\n${runMode === 'plan' ? PLAN_MODE_INSTRUCTIONS : BUILD_MODE_INSTRUCTIONS}`,
+       // Capture SDK stderr so we can surface real errors instead of just exit code
+       stderr: (data: string) => {
+         const line = String(data).trimEnd();
+@@ -1132,13 +1165,17 @@ export async function executeClaude(
+       } else if (message.type === 'result') {
+         // Final result
+         console.log('[ClaudeService] Task completed:', message.subtype);
+-        await createAutoCheckpoint({
+-          projectId,
+-          repoPath: absoluteProjectPath,
+-          summary: executionOptions?.checkpointSummary || instruction,
+-          cliSource: 'claude',
+-          requestId,
+-        });
++        if (runMode === 'plan') {
++          await verifyPlanLeftTreeClean(projectId, absoluteProjectPath, requestId);
++        } else {
++          await createAutoCheckpoint({
++            projectId,
++            repoPath: absoluteProjectPath,
++            summary: executionOptions?.checkpointSummary || instruction,
++            cliSource: 'claude',
++            requestId,
++          });
++        }
+ 
+         publishStatus('completed');
+         emittedCompletedStatus = true;
+@@ -1171,13 +1208,17 @@ export async function executeClaude(
+ 
+     console.log('[ClaudeService] Streaming completed');
+     if (!emittedCompletedStatus) {
+-      await createAutoCheckpoint({
+-        projectId,
+-        repoPath: absoluteProjectPath,
+-        summary: executionOptions?.checkpointSummary || instruction,
+-        cliSource: 'claude',
+-        requestId,
+-      });
++      if (runMode === 'plan') {
++        await verifyPlanLeftTreeClean(projectId, absoluteProjectPath, requestId);
++      } else {
++        await createAutoCheckpoint({
++          projectId,
++          repoPath: absoluteProjectPath,
++          summary: executionOptions?.checkpointSummary || instruction,
++          cliSource: 'claude',
++          requestId,
++        });
++      }
+     }
+     await safeMarkCompleted();
+     if (!emittedCompletedStatus) {
+diff --git a/lib/services/cli/codex.ts b/lib/services/cli/codex.ts
+index 9161ed7..31d87ee 100644
+--- a/lib/services/cli/codex.ts
++++ b/lib/services/cli/codex.ts
+@@ -23,6 +23,15 @@ import {
+ import { serializeMessage, createRealtimeMessage } from '@/lib/serializers/chat';
+ import { activeRunRegistry } from './run-registry';
+ import { createAutoCheckpoint } from '@/lib/services/checkpoints';
++import {
++  BUILD_MODE_INSTRUCTIONS,
++  IMPORTED_REPO_INSTRUCTIONS,
++  PLAN_MODE_INSTRUCTIONS,
++  isImportedRepo,
++  scrubAgentEnv,
++  type RunMode,
++} from '@/lib/workbench/policy';
++import { capturePlanBaseline, verifyPlanLeftTreeClean } from '@/lib/workbench/plan-guard';
+ 
+ type ToolAction = 'Write' | 'Edit' | 'Delete' | 'Bash' | 'Info';
+ 
+@@ -55,7 +64,8 @@ const STATUS_LABELS: Record<string, string> = {
+ };
+ 
+ const CODEX_ENV = () => {
+-  const env = { ...process.env };
++  // Workbench: Codex gets a scrubbed environment, never the engine's secrets
++  const env: NodeJS.ProcessEnv = scrubAgentEnv(process.env);
+   const additionalPaths: string[] = [];
+   const npmGlobal = process.env.NPM_GLOBAL_PATH;
+   if (npmGlobal) {
+@@ -495,12 +505,28 @@ Work directly in the current directory. Do not create subdirectories unless spec
+ /**
+  * Arguments for a headless Codex run in the project repository
+  */
++/**
++ * Workbench: sandbox per run mode. Plan runs are read-only. Build runs write only
++ * inside the workspace (network on, so installs work). WORKBENCH_CODEX_SANDBOX can
++ * force another policy for machines where the OS sandbox is unavailable.
++ */
++export function codexSandboxFor(mode: RunMode): 'read-only' | 'workspace-write' | 'danger-full-access' {
++  if (mode === 'plan') return 'read-only';
++  const forced = process.env.WORKBENCH_CODEX_SANDBOX;
++  if (forced === 'danger-full-access' || forced === 'workspace-write') return forced;
++  return 'workspace-write';
++}
++
+ export function buildCodexArgs(
+   repoPath: string,
+   prompt: string,
+   model: string,
+   reasoningEffort?: ReasoningEffort,
++  mode: RunMode = 'build',
++  importedRepo: boolean = false,
+ ): string[] {
++  const sandbox = codexSandboxFor(mode);
++  const instructions = `${importedRepo ? IMPORTED_REPO_INSTRUCTIONS : AUTO_INSTRUCTIONS}\n\n${mode === 'plan' ? PLAN_MODE_INSTRUCTIONS : BUILD_MODE_INSTRUCTIONS}`;
+   const codexConfigArgs = [
+     '-c',
+     'include_apply_patch_tool=true',
+@@ -511,20 +537,24 @@ export function buildCodexArgs(
+     '-c',
+     'use_experimental_streamable_shell_tool=true',
+     '-c',
+-    'sandbox_mode=danger-full-access',
++    `sandbox_mode=${sandbox}`,
++    ...(sandbox === 'workspace-write' ? ['-c', 'sandbox_workspace_write.network_access=true'] : []),
++    '-c',
++    'approval_policy=never',
+     '-c',
+     'max_turns=20',
+     '-c',
+     'max_thinking_tokens=4096',
+     '-c',
+-    `instructions=${JSON.stringify(AUTO_INSTRUCTIONS)}`,
++    `instructions=${JSON.stringify(instructions)}`,
+   ];
+ 
+   return [
+     'exec',
+     '--json',
+     '--skip-git-repo-check',
+-    '--dangerously-bypass-approvals-and-sandbox',
++    '--sandbox',
++    sandbox,
+     '--color',
+     'never',
+     '--cd',
+@@ -546,6 +576,7 @@ async function executeCodex(
+   requestId?: string,
+   isInitialPrompt: boolean = false,
+   reasoningEffort?: ReasoningEffort,
++  mode: RunMode = 'build',
+ ): Promise<void> {
+   const normalizedModel = normalizeCodexModelId(model);
+   const modelDisplayName = getCodexModelDisplayName(normalizedModel);
+@@ -591,7 +622,11 @@ async function executeCodex(
+   const promptBase = instruction.trim();
+   const promptWithContext = await appendProjectContext(promptBase, repoPath);
+ 
+-  const codexArgs = buildCodexArgs(repoPath, promptWithContext, normalizedModel, reasoningEffort);
++  const importedRepo = isImportedRepo(repoPath);
++  if (mode === 'plan') {
++    capturePlanBaseline(repoPath, requestId);
++  }
++  const codexArgs = buildCodexArgs(repoPath, promptWithContext, normalizedModel, reasoningEffort, mode, importedRepo);
+ 
+   console.log('[CodexService] Spawning Codex CLI', {
+     projectId,
+@@ -1040,13 +1075,17 @@ async function executeCodex(
+       return;
+     }
+ 
+-    await createAutoCheckpoint({
+-      projectId,
+-      repoPath,
+-      summary: instruction,
+-      cliSource: 'codex',
+-      requestId,
+-    });
++    if (mode === 'plan') {
++      await verifyPlanLeftTreeClean(projectId, repoPath, requestId);
++    } else {
++      await createAutoCheckpoint({
++        projectId,
++        repoPath,
++        summary: instruction,
++        cliSource: 'codex',
++        requestId,
++      });
++    }
+ 
+     publishStatus(projectId, 'completed', requestId);
+     if (requestId) {
+@@ -1104,6 +1143,16 @@ export async function applyChanges(
+   _sessionId?: string,
+   requestId?: string,
+   reasoningEffort?: ReasoningEffort,
++  options?: { mode?: RunMode },
+ ): Promise<void> {
+-  await executeCodex(projectId, projectPath, instruction, model ?? getDefaultModelForCli('codex'), requestId, false, reasoningEffort);
++  await executeCodex(
++    projectId,
++    projectPath,
++    instruction,
++    model ?? getDefaultModelForCli('codex'),
++    requestId,
++    false,
++    reasoningEffort,
++    options?.mode === 'plan' ? 'plan' : 'build',
++  );
+ }
+diff --git a/lib/services/git.ts b/lib/services/git.ts
+index 60e35ef..34426f7 100644
+--- a/lib/services/git.ts
++++ b/lib/services/git.ts
+@@ -1,6 +1,7 @@
+ import fs from 'fs';
+ import path from 'path';
+ import { spawnSync } from 'child_process';
++import { isImportedRepo } from '@/lib/workbench/policy';
+ 
+ class GitError extends Error {
+   constructor(message: string, readonly output?: string) {
+@@ -42,6 +43,23 @@ function ensureGitignore(repoPath: string) {
+     fs.mkdirSync(repoPath, { recursive: true });
+   }
+ 
++  // Workbench: an imported repository's .gitignore belongs to its owner. Keep the
++  // same protection locally in .git/info/exclude, which is never committed.
++  if (fs.existsSync(path.join(repoPath, '.git')) && isImportedRepo(repoPath)) {
++    const excludePath = path.join(repoPath, '.git', 'info', 'exclude');
++    fs.mkdirSync(path.dirname(excludePath), { recursive: true });
++    const existing = fs.existsSync(excludePath) ? fs.readFileSync(excludePath, 'utf8') : '';
++    const present = new Set(existing.split(/\r?\n/).map((line) => line.trim()));
++    // Only what is never source: build output stays the repository's own decision
++    const importedExcludes = ['node_modules/', '.env.local', '.env.*.local', '.DS_Store', '.vercel/', '.turbo/', '.next/', 'npm-debug.log*', 'yarn-error.log*', 'pnpm-debug.log*'];
++    const missing = importedExcludes.filter((entry) => !present.has(entry));
++    if (missing.length > 0) {
++      const prefix = existing.length > 0 && !existing.endsWith('\n') ? '\n' : '';
++      fs.writeFileSync(excludePath, `${existing}${prefix}# workbench defaults\n${missing.join('\n')}\n`, 'utf8');
++    }
++    return;
++  }
++
+   if (!fs.existsSync(gitignorePath)) {
+     fs.writeFileSync(gitignorePath, `${DEFAULT_GITIGNORE_ENTRIES.join('\n')}\n`, 'utf8');
+     return;
+@@ -111,6 +129,10 @@ function runGit(args: string[], cwd: string): string {
+ }
+ 
+ function untrackIgnoredPaths(repoPath: string) {
++  // Workbench: never untrack what an imported repository deliberately tracks
++  if (isImportedRepo(repoPath)) {
++    return;
++  }
+   const pathsToUntrack = ['node_modules', '.next', 'dist', 'build', 'out', '.turbo', '.vercel'];
+   for (const entry of pathsToUntrack) {
+     runGit(['rm', '-r', '--cached', '--ignore-unmatch', entry], repoPath);
+@@ -133,6 +155,11 @@ export function initializeMainBranch(repoPath: string) {
+     }
+   }
+ 
++  // Workbench: imported repositories keep their own branch names
++  if (isImportedRepo(repoPath)) {
++    return;
++  }
++
+   try {
+     const currentBranch = runGit(['branch', '--show-current'], repoPath);
+     if (currentBranch !== 'main') {
+@@ -179,15 +206,8 @@ export function pushToRemote(
+   remoteUrl?: string,
+ ) {
+   const remote = remoteUrl || remoteName;
+-  try {
+-    runGit(['push', '-u', remote, branch], repoPath);
+-  } catch (error) {
+-    if (error instanceof GitError) {
+-      runGit(['push', '-u', '--force', remote, branch], repoPath);
+-    } else {
+-      throw error;
+-    }
+-  }
++  // Workbench: never fall back to a force push. A rejected push is reported, not overwritten.
++  runGit(['push', '-u', remote, branch], repoPath);
+ }
+ 
+ export function ensureGitRepository(repoPath: string) {
+diff --git a/lib/services/preview.ts b/lib/services/preview.ts
+index b100616..2737b86 100644
+--- a/lib/services/preview.ts
++++ b/lib/services/preview.ts
+@@ -3,6 +3,7 @@
+  */
+ 
+ import { execFileSync, spawn, type ChildProcess } from 'child_process';
++import { isImportedRepo, readRepoSetting } from '@/lib/workbench/policy';
+ import { createHash } from 'crypto';
+ import path from 'path';
+ import fs from 'fs/promises';
+@@ -378,6 +379,26 @@ async function runInstallWithPreferredManager(
+   const manager = await detectPackageManager(projectPath);
+   const { command, installArgs } = PACKAGE_MANAGER_COMMANDS[manager];
+ 
++  // Workbench: an imported repository installs from its lockfile first, so a
++  // preview never rewrites the owner's lockfile just by starting.
++  if (isImportedRepo(projectPath)) {
++    const frozenArgs: Record<PackageManagerId, string[]> = {
++      npm: (await fileExists(path.join(projectPath, 'package-lock.json'))) ? ['ci'] : ['install', '--no-save'],
++      pnpm: ['install', '--frozen-lockfile'],
++      yarn: ['install', '--frozen-lockfile'],
++      bun: ['install', '--frozen-lockfile'],
++    };
++    logger(`[PreviewManager] Installing dependencies using ${manager} ${frozenArgs[manager].join(' ')} (lockfile kept as is).`);
++    try {
++      await appendCommandLogs(command, frozenArgs[manager], projectPath, env, logger);
++      return;
++    } catch (error) {
++      logger(
++        `[PreviewManager] Lockfile install failed (${error instanceof Error ? error.message : String(error)}). Falling back to a regular install; any lockfile change will show in the next checkpoint diff.`
++      );
++    }
++  }
++
+   logger(`[PreviewManager] Installing dependencies using ${manager}.`);
+   try {
+     await appendCommandLogs(command, installArgs, projectPath, env, logger);
+@@ -957,19 +978,32 @@ class PreviewManager {
+       pendingLogs.push(formatted);
+     };
+ 
+-    await ensureProjectRootStructure(projectPath, queueLog);
++    // Workbench: imported repositories are never restructured, scaffolded or
++    // given extra files. The gateway's preview proxy injects the inspector instead.
++    const importedRepo = isImportedRepo(projectPath);
++    if (importedRepo) {
++      try {
++        await fs.access(path.join(projectPath, 'package.json'));
++      } catch {
++        throw new Error(
++          'This repository has no package.json at its root, so the workspace cannot start a preview for it yet.'
++        );
++      }
++    } else {
++      await ensureProjectRootStructure(projectPath, queueLog);
+ 
+-    try {
+-      await fs.access(path.join(projectPath, 'package.json'));
+-    } catch {
+-      console.log(
+-        `[PreviewManager] Bootstrapping minimal Next.js app for project ${projectId}`
+-      );
+-      await scaffoldBasicNextApp(projectPath, projectId);
+-    }
++      try {
++        await fs.access(path.join(projectPath, 'package.json'));
++      } catch {
++        console.log(
++          `[PreviewManager] Bootstrapping minimal Next.js app for project ${projectId}`
++        );
++        await scaffoldBasicNextApp(projectPath, projectId);
++      }
+ 
+-    // Ensure the dev-only inspector & client error bridge is present for preview iframes
+-    await ensurePreviewInspectorScript(projectPath);
++      // Ensure the dev-only inspector & client error bridge is present for preview iframes
++      await ensurePreviewInspectorScript(projectPath);
++    }
+ 
+     const previewBounds = resolvePreviewBounds();
+     const preferredPort = await findAvailablePort(
+@@ -1104,9 +1138,19 @@ class PreviewManager {
+     env.NEXT_PUBLIC_APP_URL = resolvedUrl;
+     previewProcess.url = resolvedUrl;
+ 
++    // Workbench: the dev script comes from the import (dev, start, ...) and the
++    // server binds to loopback only, so the gateway's authenticated proxy is the
++    // only way in.
++    const previewScript = (importedRepo && readRepoSetting(projectPath, 'previewScript')) || 'dev';
++    if (!/^[A-Za-z0-9:_.-]{1,64}$/.test(previewScript) || !packageJson?.scripts?.[previewScript]) {
++      throw new Error(`package.json has no "${previewScript}" script to run the preview with.`);
++    }
++    const scriptBody = String(packageJson.scripts[previewScript]);
++    const loopbackArgs = /\bnext\s+dev\b/.test(scriptBody) ? ['--hostname', '127.0.0.1'] : [];
++    env.HOST = env.HOST || '127.0.0.1';
+     const child = spawn(
+       npmCommand,
+-      ['run', 'dev', '--', '--port', String(effectivePort)],
++      ['run', previewScript, '--', '--port', String(effectivePort), ...loopbackArgs],
+       {
+         cwd: projectPath,
+         env,
+diff --git a/scripts/check-agent-runs.cjs b/scripts/check-agent-runs.cjs
+index 3d1768d..f1b82c8 100644
+--- a/scripts/check-agent-runs.cjs
++++ b/scripts/check-agent-runs.cjs
+@@ -19,6 +19,8 @@ Object.assign(process.env, {
+   PATH: bin + path.delimiter + process.env.PATH,
+   CLAUDE_CONFIG_DIR: path.join(scratch, 'claude'),
+   ANTHROPIC_API_KEY: 'local-test-key',
++  // Workbench scrubs agent env; the local test endpoint is let through by name
++  WORKBENCH_AGENT_ENV_PASSTHROUGH: 'ANTHROPIC_API_KEY,ANTHROPIC_BASE_URL',
+ });
+ execFileSync(path.join(root, 'node_modules/.bin/prisma'), ['db', 'push', '--skip-generate'], { cwd: root, stdio: 'ignore' });
+ const { load } = require('./load-ts.cjs');
+-- 
+2.43.0
+

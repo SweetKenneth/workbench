@@ -1,0 +1,80 @@
+# Feature status
+
+Checked on 30 November 2026 against Claudable v3.2.1 (commit `321469f`), Claude Code 2.1.332 with Agent SDK 0.3.332, Codex CLI 0.172.0, Node 22 and PostgreSQL 16.
+
+Four labels, used strictly:
+
+- **Connected and tested**: exercised end to end here by an automated test, with the real component wherever one is named. Where a stand-in was used, the row says which.
+- **Implemented, awaiting credentials**: the code is written against the vendor's documented interface, but it needs your account, token or machine to run, so it has not been run.
+- **Requires backend implementation**: not built yet.
+- **Planned only**: designed, not built.
+
+What "tested" used as stand-ins, everywhere below: the **model** was a scripted local endpoint (`scripts/test/fake-model.mjs`) so the real Claude Code CLI could run without your subscription, and **GitHub** was a local bare git repository reached through `WORKBENCH_GIT_HOST`. Everything else in those tests was real: the gateway, the patched engine, the Claude Agent SDK and CLI, git, npm, the Vite dev server, PostgreSQL and the UI build.
+
+## Priority 1: the working vertical slice
+
+| Feature | Status | Evidence |
+| --- | --- | --- |
+| Private workspace: owner passphrase, sessions, sign-out everywhere | Connected and tested | `e2e.mjs`: 401 without a session, wrong passphrase refused, login works |
+| Every request authenticated, including the event stream, preview pages and preview WebSockets | Connected and tested | `e2e.mjs` and manual curl: API, SSE and preview all answer 401 without the session |
+| CSRF protection (X-Workbench header and Origin check on writes) | Connected and tested | curl: write without the header and cross-origin write both refused |
+| Real backend connection with patch-level check | Connected and tested | gateway refuses to drive an engine without `workbench-1` |
+| Import an existing repository with history, working branch, framework and package manager detection | Connected and tested (local bare repo as GitHub) | `e2e.mjs`: Vite, npm and Supabase detected; history kept; `wb/...` branch created |
+| Imported repo never scaffolded, restructured or given files; `.gitignore` untouched; tracked `dist/` stays tracked | Connected and tested | `check-workbench.cjs`, `e2e.mjs` |
+| Chat to code with Claude Code (build mode) | Connected and tested (scripted model) | real CLI edits two files, checkpoint commit lands on the working branch |
+| Live preview through the authenticated proxy, dev server on loopback, bridge script injected | Connected and tested | Vite app served on proxy port 8790 with the session, 401 without |
+| Nothing listens on the network by default | Connected and tested | engine 3000, gateway 8787, preview proxy 8790 and the Vite dev server all refused connections on the machine's LAN address |
+| Reviewable checkpoints, diff against base, non-destructive restore | Connected and tested | `e2e.mjs` |
+| Stop a running agent | Connected and tested | `e2e.mjs` |
+| iPhone layout: four views, keyboard-safe composer, no horizontal overflow, landscape | Connected and tested in Chromium's iPhone emulation (430x932 and 932x430) | screenshots in the delivery; not yet tried on a physical iPhone |
+
+## Priority 2: the complete workflow
+
+| Feature | Status | Evidence |
+| --- | --- | --- |
+| Plan mode: read-only, plan card, approve and build | Connected and tested for Claude Code (scripted model) | edit attempt refused by policy, tree fingerprint unchanged, no commit |
+| Codex plan and build | Partly tested | arguments, read-only and workspace-write sandboxes and the scrubbed environment verified with Claudable's own fake `codex`; the real Codex 0.172 CLI accepts the arguments. A full Codex run needs your ChatGPT login. |
+| Model selector with models detected from the signed-in account | Connected and tested signed out | Claude: SDK `supportedModels()` returned Default, Opus, Fable, Sonnet, Haiku with effort levels, without sending a prompt. Codex: `codex debug models` returned 11 listed models. Signed-in lists come from your accounts. |
+| Reasoning effort per model, remembered per project | Connected and tested | effort reaches the CLI (`check-effort.cjs`, `e2e.mjs`) |
+| Agent sign-in from the UI (Claude code paste, Codex device code) | Implemented, awaiting credentials | parsing tested against Codex 0.172's real device-auth output; a real sign-in needs your accounts |
+| Shell and file policy for agents | Connected and tested | 23 dangerous commands refused, 11 normal ones allowed; push, deploys, live database changes, credential folders and writes outside the project refused |
+| Agent environment scrubbed (no engine secrets, no API keys) | Connected and tested | `check-workbench.cjs` |
+| Visual element selection | Connected and tested up to the iframe | bridge script injected and served; the select message is handled by the UI; tapping an element on a phone not tried |
+| Type check after builds and bounded automatic repair (0 to 2 attempts) | Connected and tested (check ran, passed) | the repair loop path itself is covered by code review only, because the scripted change type-checked cleanly |
+| One-click repair from errors and checks | Connected and tested | starts a build run with the errors |
+| Push working branch with approval, never force, never protected branches | Connected and tested (local bare remote) | typed phrase required and single use; non-fast-forward refused with nothing overwritten; `main` refused |
+| Push with your GitHub token (GIT_ASKPASS, token never in URLs or config) | Implemented, awaiting credentials | |
+| List your GitHub repositories, draft pull requests, branch protection lookup | Implemented, awaiting credentials | |
+| Vercel: link project, preview deploy of a pushed branch, production deploy behind its own approval | Implemented, awaiting credentials | written against Vercel REST v9, v10 and v13; not called |
+
+## Priority 3: experience and polish
+
+| Feature | Status |
+| --- | --- |
+| Resizable panes, collapsible sidebar, sizes remembered | Connected and tested in the browser build |
+| Session persistence (last project, view, mode, prompt history) | Connected and tested in the browser build |
+| Keyboard shortcuts: Cmd+Enter send, Cmd+B sidebar, Cmd+P code, Cmd+Shift+D changes, Cmd+S save | Implemented; not exercised by a test |
+| Code editor with save; owner edits committed separately from agent checkpoints | Connected and tested through the API (`Edit README.md` commit on the working branch); the editor UI itself not exercised by a test |
+| Audit log with a tamper-evident hash chain | Connected and tested (107 entries verified in one run) |
+| SHPBL governance interface | Planned only: the hook runs before every run; the SHPBL adapter itself is not written and is off by default (see docs/SHPBL.md) |
+
+## Databases (Lovable Cloud to your own Supabase)
+
+| Feature | Status | Evidence |
+| --- | --- | --- |
+| Detect the Supabase backend in an imported repo (project ref, migrations, edge functions, env names) | Connected and tested | |
+| Restore a Lovable-style pg_dump export: auth users with password hashes first, then the public schema with foreign keys and RLS | Connected and tested against PostgreSQL 16 with a Supabase-shaped schema | not yet tried with a real Lovable export file |
+| A second restore into a non-empty target fails and rolls back | Connected and tested | |
+| FAILSAFE recovery set: checksum verification, tampering detected, restore through FAILSAFE's own `restore.mjs`, row counts verified | Connected and tested (stand-in Data API) | `restore.mjs` generated from shpbl-master's `restore-script.ts` |
+| Apply `supabase/migrations` to the target in one transaction | Connected and tested against PostgreSQL 16 | |
+| Storage bucket files, edge function deploys and secrets | Requires backend implementation | moved by hand for now |
+| FAILSAFE v2 as a drop-in for every Lovable Cloud app (auth users, storage) | Planned only | next session |
+
+## Not built in this pass
+
+| Item | Status |
+| --- | --- |
+| Monorepo previews (an app in a subfolder, pnpm or yarn workspaces) | Requires backend implementation |
+| More than ten simultaneous previews | Requires backend implementation (one proxy port each, range is configurable) |
+| Separate planning and building agents | Planned only: the run model has a stage assignment slot for it |
+| Push notifications to the phone when a run finishes | Planned only |

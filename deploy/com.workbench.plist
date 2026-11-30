@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  macOS: keeps the workspace running for your user account.
+  1. Replace /Users/YOU/workbench with the folder you cloned into (two places).
+  2. Copy to ~/Library/LaunchAgents/com.workbench.plist
+  3. launchctl load -w ~/Library/LaunchAgents/com.workbench.plist
+  Logs: data/logs/. Stop: launchctl unload ~/Library/LaunchAgents/com.workbench.plist
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.workbench</string>
+  <key>ProgramArguments</key>
+  <array><string>/bin/bash</string><string>/Users/YOU/workbench/scripts/start.sh</string></array>
+  <key>WorkingDirectory</key><string>/Users/YOU/workbench</string>
+  <key>EnvironmentVariables</key>
+  <dict><key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string></dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>/tmp/workbench.out.log</string>
+  <key>StandardErrorPath</key><string>/tmp/workbench.err.log</string>
+</dict>
+</plist>
