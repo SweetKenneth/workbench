@@ -9,7 +9,7 @@ const json = (res, status, body) => { res.writeHead(status, { 'Content-Type': 'a
 const readBody = (req) => new Promise((resolve) => { const chunks = []; req.on('data', (c) => chunks.push(c)); req.on('end', () => resolve(Buffer.concat(chunks))); });
 const listen = (server) => new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server.address().port)));
 
-export async function storage({ serviceKey, buckets = [], files = {}, openapi = null }) {
+export async function storage({ serviceKey, buckets = [], files = {}, openapi = null, users = {} }) {
   const state = { buckets: new Map(buckets.map((b) => [b.id, { ...b }])), files: new Map(Object.entries(files).map(([k, v]) => [k, { body: Buffer.from(v.body), mimetype: v.mimetype, cacheControl: v.cacheControl ?? '3600' }])), tokens: new Map(), uploads: [] };
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x');
@@ -22,6 +22,10 @@ export async function storage({ serviceKey, buckets = [], files = {}, openapi = 
       const file = state.files.get(key);
       res.writeHead(200, { 'Content-Type': file.mimetype, 'Content-Length': file.body.length });
       return res.end(file.body);
+    }
+    if (req.method === 'GET' && p === '/auth/v1/user') {
+      const email = users[(req.headers.authorization ?? '').replace(/^Bearer /, '')];
+      return email ? json(res, 200, { id: crypto.randomUUID(), email }) : json(res, 401, { msg: 'invalid JWT' });
     }
     if (req.headers.authorization !== `Bearer ${serviceKey}` || req.headers.apikey !== serviceKey) return json(res, 401, { error: 'Unauthorized' });
     const body = await readBody(req);
@@ -56,6 +60,19 @@ export async function storage({ serviceKey, buckets = [], files = {}, openapi = 
         state.tokens.set(token, `${sign[1]}/${path}`);
         return { error: null, path, signedURL: `/object/sign/${sign[1]}/${path.split('/').map(encodeURIComponent).join('/')}?token=${token}` };
       }));
+    }
+    const remove = /^\/storage\/v1\/object\/([^/]+)$/.exec(p);
+    if (req.method === 'DELETE' && remove) {
+      const { prefixes } = JSON.parse(body);
+      for (const name of prefixes) state.files.delete(`${remove[1]}/${name}`);
+      return json(res, 200, prefixes.map((name) => ({ name })));
+    }
+    const read = /^\/storage\/v1\/object\/([^/]+)\/(.+)$/.exec(p);
+    if (req.method === 'GET' && read) {
+      const file = state.files.get(`${read[1]}/${read[2]}`);
+      if (!file) return json(res, 404, { error: 'not_found' });
+      res.writeHead(200, { 'Content-Type': file.mimetype ?? 'application/octet-stream', 'Content-Length': file.body.length });
+      return res.end(file.body);
     }
     const upload = /^\/storage\/v1\/object\/([^/]+)\/(.+)$/.exec(p);
     if (req.method === 'POST' && upload) {

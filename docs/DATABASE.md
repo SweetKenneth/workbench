@@ -4,6 +4,16 @@ Each imported project has a Database panel (Project > Database on the phone, the
 
 There are two ways in. **FAILSAFE capture** takes everything. **Lovable's own export** takes the database only. Both end in the same restore.
 
+## FAILSAFE kit: a backup system inside the app
+
+For an app you want backed up from its own admin page, or one that cannot be reached any other way. Install it by pasting two messages into Lovable (Database → FAILSAFE kit → Copy part 1 and part 2; or `failsafe-kit/INSTALL-*.md`). The app gets /admin/failsafe:
+
+1. Type a passphrase (it locks the secrets and Vault in the backup) and press **Make backup**. The page drives the backup function slice by slice: schema snapshot, every table (logins included), storage inventory, encrypted secrets.
+2. **Copy Workbench link** (7 days) and paste it into Workbench → Database → **Download link**, or **Download zip** and upload it.
+3. In Workbench: **Restore into target**, then **Use for storage and secrets** with the passphrase, then Copy storage and Copy secrets in the FAILSAFE section.
+
+Details: `failsafe-kit/README.md`.
+
 ## FAILSAFE capture: everything, for any app
 
 What it takes, from inside the app:

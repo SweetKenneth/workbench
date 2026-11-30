@@ -80,14 +80,17 @@ export async function targetKeys(ref: string): Promise<{ anon: string | null; se
 
 export async function buildRewrites(projectId: string, targetUrl: string, targetRef: string): Promise<{ rewrites: Rewrite[]; notes: string[] }> {
   const notes: string[] = [];
-  const oldRef = readState(projectId)?.sourceRef ?? readMeta(projectId).profile?.supabase?.projectRef ?? null;
-  if (!oldRef || oldRef === targetRef) {
-    if (!oldRef) notes.push('The old project could not be identified, so nothing was re-pointed.');
+  const targetHost = new URL(targetUrl).host;
+  // Every name the old project is known by: the capture or backup, and the repository's config
+  const refs = [...new Set([readState(projectId)?.sourceRef, readMeta(projectId).profile?.supabase?.projectRef]
+    .filter((ref): ref is string => Boolean(ref && /^[a-z0-9]{6,40}$/.test(ref) && ref !== targetRef)))];
+  if (!refs.length) {
+    notes.push('The old project could not be identified, so nothing was re-pointed.');
     return { rewrites: [], notes };
   }
-  const rewrites: Rewrite[] = [{ from: `${oldRef}.supabase.co`, to: new URL(targetUrl).host, label: 'project address' }];
+  const rewrites: Rewrite[] = refs.map((ref) => ({ from: `${ref}.supabase.co`, to: targetHost, label: 'project address' }));
   const captured = oldKeys(projectId);
-  const repo = keysFromRepo(projectId, oldRef);
+  const repo = refs.map((ref) => keysFromRepo(projectId, ref)).reduce((a, b) => ({ anon: a.anon ?? b.anon, service: a.service ?? b.service }), { anon: null, service: null });
   const oldAnon = captured.anonKey ?? repo.anon;
   const oldService = captured.serviceKey ?? repo.service;
   const fresh = await targetKeys(targetRef);

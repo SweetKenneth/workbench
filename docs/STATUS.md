@@ -87,6 +87,15 @@ What "tested" used as stand-ins, everywhere below: the **model** was a scripted 
 | Edge function deploy (Management API) | Connected and tested (stand-in) | request built like the Supabase CLI's API deploy: metadata paths, verify_jwt, shared code; not yet run against the real Supabase API |
 | Against a real Lovable Cloud app and real Supabase | Requires your apps | first real run is mrphbl |
 
+## FAILSAFE kit (installed in the app)
+
+| Feature | Status | Evidence |
+| --- | --- | --- |
+| Backup function: admin-only, schema snapshot, table slices via COPY, logins, storage inventory, encrypted secrets and Vault, manifest with SHA-256, 7-day import link, list, delete | Connected and tested (real Deno and postgres.js against PostgreSQL 16 + pgvector; stand-in Storage and Auth) | `e2e-kit.mjs`: non-admin refused; enum, composite-free schema, vector in public, functions ordered by dependency, sign-up trigger, storage policies captured |
+| Admin page runner and Download zip | Connected and tested (the installed runner file, run in Node) | zip passes `unzip -t`, contains every slice and storage file; the panel type-checks in strict mode as a Lovable app would compile it |
+| Workbench import (link or zip), SHA-256 verify, restore, passphrase unlock, storage and secrets copy | Connected and tested | 7 tables match, same password hashes, Face ID passkey, identity and sequences continue, view and generated column work, trigger fires, Vault and links re-pointed |
+| Inside a real Lovable Cloud app | Requires your app | first install is the real test (the function's database address and the admin check against real Supabase Auth) |
+
 ## Server install
 
 | Feature | Status | Evidence |

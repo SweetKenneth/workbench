@@ -505,3 +505,4 @@ input:focus, textarea:focus { border-color: var(--accent); }
 .verify-list li.ok { color: var(--ok); }
 .verify-list li.bad { color: #ff8b86; }
 .pick-list label { display: flex; align-items: center; gap: 8px; font-size: 13px; padding: 4px 0; }
+.inline-input { height: 34px; border-radius: 8px; border: 1px solid var(--line-2); background: var(--bg); color: var(--text); padding: 0 10px; min-width: 160px; font-size: 16px; }

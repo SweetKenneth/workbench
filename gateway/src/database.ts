@@ -31,15 +31,18 @@ import { HttpError, lastLines, newId, readJsonFile, run, sha256, writeJsonFile }
 import { parseToc, planRestore, restoreFull } from './restore.js';
 import { buildRewrites } from './rewrites.js';
 import { vaultSecrets } from './capture.js';
+import { inspectKit, isKitManifest, kitDir, materializeImport, restoreKit } from './kit.js';
 
 export interface DbSource {
   id: string;
-  kind: 'pgdump' | 'failsafe' | 'failsafe-plan' | 'sql' | 'unknown';
+  kind: 'pgdump' | 'failsafe' | 'failsafe-plan' | 'failsafe2' | 'sql' | 'unknown';
   filename: string;
   bytes: number;
   sha256: string;
   uploadedAt: string;
   inspection: Record<string, unknown> | null;
+  /** FAILSAFE kit backup id, when the source is one. */
+  label?: string;
   /** Set when the export arrived wrapped in a zip and was unwrapped on arrival. */
   unpackedFrom?: { filename: string; bytes: number; sha256: string; otherFiles: number };
 }
@@ -139,6 +142,7 @@ async function storeSource(
   rawFilename: string,
   expected: number | null,
   progress?: (bytes: number) => void,
+  log: (line: string) => void = () => undefined,
 ): Promise<DbSource> {
   const filename = cleanFilename(rawFilename);
   if (expected !== null && expected > config.maxUploadBytes) {
@@ -186,6 +190,21 @@ async function storeSource(
   else if (/\.sql$/i.test(filename)) kind = 'sql';
   let source: DbSource = { id, kind, filename, bytes, sha256: hash.digest('hex'), uploadedAt: new Date().toISOString(), inspection: null };
   if (kind === 'failsafe') source = await unwrapExportZip(dir, source);
+  if (kind === 'unknown' && bytes < 64 * 1024 * 1024 && head[0] === 0x7b) {
+    let parsed: { kind?: string } | null = null;
+    try { parsed = JSON.parse(fs.readFileSync(target, 'utf8')); } catch { parsed = null; }
+    if (parsed?.kind === 'shpbl.failsafe.import') {
+      try {
+        await materializeImport(dir, parsed as never, log);
+      } catch (error) {
+        fs.rmSync(dir, { recursive: true, force: true });
+        throw error;
+      }
+      fs.rmSync(target, { force: true });
+      const manifest = JSON.parse(fs.readFileSync(path.join(kitDir(dir), 'MANIFEST.json'), 'utf8'));
+      source = { ...source, kind: 'failsafe2', filename: 'backup', label: manifest.id } as DbSource;
+    }
+  }
   source.inspection = await inspect(projectId, source).catch((error) => ({ ok: false, error: error instanceof Error ? error.message : String(error) }));
   if (source.kind === 'failsafe' && (source.inspection as { plan?: boolean })?.plan) source.kind = 'failsafe-plan';
   saveSources(projectId, [...listSources(projectId), source]);
@@ -232,7 +251,15 @@ async function unwrapExportZip(dir: string, source: DbSource): Promise<DbSource>
     const unzipped = await run('unzip', ['-q', '-o', zip, '-d', extracted], { timeoutMs: 60 * 60_000 });
     if (unzipped.code !== 0) return source;
     const files = walkFiles(extracted);
-    if (files.some((file) => path.basename(file) === 'MANIFEST.json')) return source;
+    const manifestFile = files.find((file) => path.basename(file) === 'MANIFEST.json');
+    if (manifestFile) {
+      let manifest: unknown = null;
+      try { manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8')); } catch { manifest = null; }
+      if (!isKitManifest(manifest)) return source;
+      fs.renameSync(path.dirname(manifestFile), kitDir(dir));
+      fs.rmSync(zip, { force: true });
+      return { ...source, kind: 'failsafe2', filename: 'backup', label: manifest.id, unpackedFrom: { filename: source.filename, bytes: source.bytes, sha256: source.sha256, otherFiles: files.length } };
+    }
     const dumps = files.filter(startsWithPgdmp).sort((a, b) => fs.statSync(b).size - fs.statSync(a).size);
     if (!dumps.length) return { ...source, kind: 'unknown' };
     const inner = dumps[0];
@@ -353,9 +380,15 @@ export async function downloadSource(projectId: string, rawUrl: string, log: (li
     const seconds = Math.max(1, (Date.now() - started) / 1000);
     const share = expected ? ` (${Math.round((bytes / expected) * 100)}%)` : '';
     log(`${(bytes / GB).toFixed(2)} GB${share}, ${(bytes / 1048576 / seconds).toFixed(0)} MB/s`);
-  });
+  }, log);
   log(`Saved and checked: ${source.filename}, ${(source.bytes / GB).toFixed(2)} GB, sha256 ${source.sha256.slice(0, 12)}…`);
   return { source };
+}
+
+export function kitSourceDir(projectId: string, sourceId: string): string {
+  const source = getSource(projectId, sourceId);
+  if (source.kind !== 'failsafe2') throw new HttpError(409, 'That is not a FAILSAFE v2 backup.', 'wrong_kind');
+  return path.join(sourcesDir(projectId), source.id);
 }
 
 function sourceFile(projectId: string, source: DbSource) {
@@ -386,6 +419,7 @@ interface FailsafeManifest {
 
 async function inspect(projectId: string, source: DbSource): Promise<Record<string, unknown>> {
   const file = sourceFile(projectId, source);
+  if (source.kind === 'failsafe2') return inspectKit(path.dirname(file));
   if (source.kind === 'pgdump') {
     const pgRestore = await which('pg_restore');
     if (!pgRestore) return { ok: false, error: 'pg_restore is not installed on this machine (install PostgreSQL client tools 15 or newer).' };
@@ -524,6 +558,20 @@ export function planStep(projectId: string, step: string, sourceId: string | nul
       phrase: `restore into ${ref}`,
     };
   }
+  if (step === 'restore_failsafe2') {
+    if (source.kind !== 'failsafe2') throw new HttpError(409, 'That is not a FAILSAFE v2 backup.', 'wrong_kind');
+    const info = source.inspection as { ok?: boolean; tables?: unknown[]; totalRows?: number; authTables?: string[]; appSchemas?: string[]; problems?: string[] } | null;
+    if (!info?.ok) throw new HttpError(409, `The backup did not verify: ${(info?.problems ?? []).join('; ')}`, 'unverified');
+    return {
+      summary: [
+        `Restore FAILSAFE backup ${source.label ?? ''} into Supabase project ${ref}: ${info.totalRows} rows across ${info.tables?.length} tables.`,
+        info.authTables?.length ? `Logins: ${info.authTables.join(', ')} (password hashes and passkeys included).` : 'No logins in this backup.',
+        `Schema of ${info.appSchemas?.join(', ') || 'public'} (tables, functions, views, keys, indexes, triggers incl. the sign-up trigger, security policies, realtime, grants), then scheduled jobs and Vault.`,
+        `Old addresses and keys are re-pointed to ${ref}. One transaction for schema and data; it rolls back on the first error. Restore into an empty project.`,
+      ],
+      phrase: `restore into ${ref}`,
+    };
+  }
   if (step === 'restore_failsafe') {
     if (source.kind !== 'failsafe') throw new HttpError(409, 'That upload is not a FAILSAFE recovery set.', 'wrong_kind');
     const info = source.inspection as { ok?: boolean; tables?: unknown[]; totalRows?: number } | null;
@@ -567,6 +615,16 @@ export async function runStep(projectId: string, step: string, sourceId: string 
     const report = await restoreFull({ file, env: pgEnv(dbUrl), rewrites, vault: vaultSecrets(projectId), timeoutMs: config.restoreMaxMinutes * 60_000, log });
     const meta = readMeta(projectId);
     writeMeta({ ...meta, database: { ...(meta.database ?? { targetUrl, configuredAt: null }), lastRestore: { at: new Date().toISOString(), sourceId: source.id, report } } as never });
+    return { restored: true, ...report };
+  }
+  if (step === 'restore_failsafe2') {
+    const dbUrl = getSecret(`db.${projectId}.dbUrl`);
+    if (!dbUrl) throw new HttpError(412, 'Add the target database connection string first.', 'no_db_url');
+    const targetUrl = readMeta(projectId).database?.targetUrl;
+    if (!targetUrl) throw new HttpError(412, 'Set the target Supabase project first.', 'no_target');
+    const { rewrites, notes } = await buildRewrites(projectId, targetUrl, ref);
+    for (const note of notes) log(`Note: ${note}`);
+    const report = await restoreKit({ sourceDir: path.dirname(file), env: pgEnv(dbUrl), rewrites, vault: vaultSecrets(projectId), timeoutMs: config.restoreMaxMinutes * 60_000, log });
     return { restored: true, ...report };
   }
   if (step === 'restore_failsafe') {

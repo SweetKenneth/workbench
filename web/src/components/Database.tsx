@@ -12,6 +12,7 @@ export function Database() {
   const [form, setForm] = useState({ url: '', serviceKey: '', dbUrl: '' });
   const [uploading, setUploading] = useState(false);
   const [link, setLink] = useState('');
+  const [passphrases, setPassphrases] = useState<Record<string, string>>({});
   const [fetching, setFetching] = useState(false);
   const [job, setJob] = useState<{ label: string; log: string[]; status: string } | null>(null);
   const [verify, setVerify] = useState<any[] | null>(null);
@@ -122,7 +123,7 @@ export function Database() {
 
       <section className="ship-step">
         <h3><Icon name="upload" size={16} /> Backups to bring over</h3>
-        <p className="muted small">Lovable's database export (a pg_dump file from Database → Settings → Export data) or a FAILSAFE recovery set (.zip). For big files, paste the download link: the server fetches it directly, so nothing large goes through your phone. Files stay on the server.</p>
+        <p className="muted small">Lovable's database export (a pg_dump file from Database → Settings → Export data), a FAILSAFE backup (the Workbench link or zip from the app's FAILSAFE page) or an older FAILSAFE recovery set (.zip). For big files, paste the download link: the server fetches it directly, so nothing large goes through your phone. Files stay on the server.</p>
         <label className="field"><span>Download link</span><input value={link} placeholder="https://… (copy the export's download link)" onChange={(e) => setLink(e.target.value)} autoCapitalize="off" autoCorrect="off" inputMode="url" /></label>
         <input ref={fileInput} type="file" hidden onChange={(e) => { const file = e.target.files?.[0]; if (file) void upload(file); e.target.value = ''; }} />
         <div className="row-actions">
@@ -133,8 +134,8 @@ export function Database() {
           {info.sources.map((source: any) => (
             <li key={source.id}>
               <div className="source-head">
-                <strong>{source.filename}</strong>
-                <span className="muted small">{source.kind === 'pgdump' ? `Lovable export (pg_dump${source.unpackedFrom ? ', unwrapped from ' + source.unpackedFrom.filename : ''})` : source.kind === 'failsafe' ? 'FAILSAFE recovery set' : source.kind === 'failsafe-plan' ? 'FAILSAFE download plan' : source.kind}, {source.bytes >= 1073741824 ? `${(source.bytes / 1073741824).toFixed(2)} GB` : `${(source.bytes / 1048576).toFixed(1)} MB`}</span>
+                <strong>{source.kind === 'failsafe2' ? source.label : source.filename}</strong>
+                <span className="muted small">{source.kind === 'pgdump' ? `Lovable export (pg_dump${source.unpackedFrom ? ', unwrapped from ' + source.unpackedFrom.filename : ''})` : source.kind === 'failsafe' ? 'FAILSAFE recovery set' : source.kind === 'failsafe2' ? 'FAILSAFE backup' : source.kind === 'failsafe-plan' ? 'FAILSAFE download plan' : source.kind}, {source.bytes >= 1073741824 ? `${(source.bytes / 1073741824).toFixed(2)} GB` : `${(source.bytes / 1048576).toFixed(1)} MB`}</span>
               </div>
               {source.inspection && (
                 <div className={`inspection ${source.inspection.ok ? 'ok' : 'bad'}`}>
@@ -145,12 +146,32 @@ export function Database() {
                   {source.kind === 'failsafe' && (
                     <p>{source.inspection.tables?.length ?? 0} tables, {source.inspection.totalRows ?? '?'} rows. {source.inspection.filesVerified} files verified{source.inspection.filesMissingOrAltered ? `, ${source.inspection.filesMissingOrAltered} missing or altered` : ''}.</p>
                   )}
+                  {source.kind === 'failsafe2' && (
+                    <>
+                      <p>{source.inspection.tables?.length ?? 0} tables, {source.inspection.totalRows ?? 0} rows{source.inspection.authTables?.length ? ` (logins: ${source.inspection.authTables.join(', ')})` : ''}. {source.inspection.buckets} bucket(s), {source.inspection.storageFiles} file(s). {source.inspection.secretsIncluded ? `${source.inspection.secretNames.length} secrets and ${source.inspection.vaultNames.length} Vault entries, locked with the backup's passphrase.` : 'No secrets (made without a passphrase).'}</p>
+                      {source.inspection.ok ? <p className="muted small">Every part matches its SHA-256. Made {new Date(source.inspection.finishedAt).toLocaleString()} from {source.inspection.source?.ref}.</p> : <p>{(source.inspection.problems ?? []).join('; ')}</p>}
+                      {(source.inspection.notes ?? []).map((note: string) => <p key={note} className="muted small">{note}</p>)}
+                    </>
+                  )}
                   {source.kind === 'failsafe-plan' && <p>This is a FAILSAFE download plan. Run its fetch-all script first, then zip the folder and upload that.</p>}
                   {source.inspection.note && <p className="muted small">{source.inspection.note}</p>}
                 </div>
               )}
               <div className="row-actions">
                 {source.kind === 'pgdump' && <button className="btn danger-outline" disabled={!ready || !source.inspection?.ok} onClick={() => void step('restore_pgdump', 'Restore Lovable export', source.id)}>Restore into target</button>}
+                {source.kind === 'failsafe2' && (
+                  <>
+                    <button className="btn danger-outline" disabled={!ready || !source.inspection?.ok} onClick={() => void step('restore_failsafe2', 'Restore FAILSAFE backup', source.id)}>Restore into target</button>
+                    {source.inspection?.secretsIncluded && <input type="password" className="inline-input" placeholder="Backup passphrase" value={passphrases[source.id] ?? ''} onChange={(e) => setPassphrases({ ...passphrases, [source.id]: e.target.value })} autoComplete="off" />}
+                    <button className="btn" onClick={async () => {
+                      try {
+                        const result = await post(`/api/v1/projects/${projectId}/database/sources/${source.id}/use`, { passphrase: passphrases[source.id] ?? '' });
+                        notify(`Ready in the FAILSAFE section: ${result.files} file(s)${result.unlocked ? `, ${result.secrets} secret(s), ${result.vault} Vault entr${result.vault === 1 ? 'y' : 'ies'}` : ''}. Restore again to recreate Vault.`, 'success');
+                        await load();
+                      } catch (error) { notify((error as Error).message, 'error'); }
+                    }}>Use for storage and secrets</button>
+                  </>
+                )}
                 {source.kind === 'failsafe' && (
                   <>
                     <button className="btn" disabled={!ready || !detected?.migrations?.length} onClick={() => void step('apply_migrations', 'Apply migrations', null)}>1. Apply migrations</button>

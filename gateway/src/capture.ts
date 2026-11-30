@@ -521,6 +521,23 @@ export function vaultSecrets(projectId: string): { name: string; description: st
   return raw ? JSON.parse(raw) : [];
 }
 
+/** Sets the capture state from a FAILSAFE kit backup (no live function; files already on disk). */
+export function adoptCapture(projectId: string, input: { sourceRef: string; read: NonNullable<CaptureState['read']>; objects: StoredObject[] }) {
+  const previous = readState(projectId);
+  fs.mkdirSync(captureDir(projectId), { recursive: true, mode: 0o700 });
+  writeJsonFile(inventoryFile(projectId), input.objects);
+  saveState(projectId, {
+    sessionId: previous?.sessionId ?? 'kit',
+    createdAt: previous?.createdAt ?? new Date().toISOString(),
+    expiresAt: previous?.expiresAt ?? new Date(0).toISOString(),
+    functionUrl: previous?.functionUrl ?? null,
+    sourceRef: input.sourceRef,
+    code: previous?.code ?? '',
+    read: input.read,
+    copies: previous?.copies,
+  });
+}
+
 export function oldKeys(projectId: string): { anonKey: string | null; serviceKey: string | null } {
   const raw = getSecret(secretKey(projectId, 'oldKeys'));
   return raw ? JSON.parse(raw) : { anonKey: null, serviceKey: null };

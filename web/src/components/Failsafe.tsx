@@ -22,6 +22,8 @@ export function Failsafe({ onDatabaseChanged, restore }: { onDatabaseChanged: ()
   const [fnPicked, setFnPicked] = useState<Set<string>>(new Set());
   const [verified, setVerified] = useState<any[] | null>(null);
   const [showPrompt, setShowPrompt] = useState(false);
+  const [kit, setKit] = useState<{ prompts: string[]; wireUpPrompt: string } | null>(null);
+  const [kitCommit, setKitCommit] = useState<string | null>(null);
 
   const apply = useCallback((next: Info) => {
     setInfo(next);
@@ -34,6 +36,7 @@ export function Failsafe({ onDatabaseChanged, restore }: { onDatabaseChanged: ()
     try { apply(await get(`/api/v1/projects/${projectId}/capture`)); } catch (error) { notify((error as Error).message, 'error'); }
   }, [projectId, notify, apply]);
   useEffect(() => void load(), [load]);
+  useEffect(() => { get('/api/v1/failsafe-kit').then(setKit).catch(() => undefined); }, []);
   if (!info) return null;
 
   const base = `/api/v1/projects/${projectId}/capture`;
@@ -76,8 +79,25 @@ export function Failsafe({ onDatabaseChanged, restore }: { onDatabaseChanged: ()
   const gb = (bytes: number) => (bytes >= 1073741824 ? `${(bytes / 1073741824).toFixed(2)} GB` : `${(bytes / 1048576).toFixed(1)} MB`);
 
   return (
+    <>
     <section className="ship-step failsafe">
-      <h3><Icon name="database" size={16} /> FAILSAFE: take everything from Lovable</h3>
+      <h3><Icon name="database" size={16} /> FAILSAFE kit: install it in the app</h3>
+      <p className="muted small">Gives the app its own FAILSAFE page (/admin/failsafe) that makes a complete backup: every table and login, the schema, storage files, scheduled jobs, Vault and secrets (locked with a passphrase). From there, "Copy Workbench link" brings the backup here; "Download zip" keeps a copy on your phone.</p>
+      <p className="small">Paste these two messages into the app's chat in Lovable, one at a time:</p>
+      <div className="row-actions">
+        <button className="btn primary" disabled={!kit} onClick={() => kit && void copy(kit.prompts[0], 'Part 1 (backup function)')}>Copy part 1: function</button>
+        <button className="btn primary" disabled={!kit} onClick={() => kit && void copy(kit.prompts[1], 'Part 2 (admin page)')}>Copy part 2: admin page</button>
+      </div>
+      <p className="muted small">If Lovable says a message is too long and the app syncs with GitHub: put the kit in the repository instead, push it to the app's main branch, then paste the short setup message.</p>
+      <div className="row-actions">
+        <button className="btn" disabled={busy} onClick={async () => { try { const r = await post(`/api/v1/projects/${projectId}/failsafe-kit/install`); setKitCommit(r.commit); notify(`Kit committed on ${r.branch}`, 'success'); } catch (error) { notify((error as Error).message, 'error'); } }}>Add kit to this repository</button>
+        {(kitCommit || kit) && <button className="btn" disabled={!kit} onClick={() => kit && void copy(kit.wireUpPrompt, 'Setup message')}>Copy short setup message</button>}
+      </div>
+      {kitCommit && <p className="muted small">Committed {kitCommit.slice(0, 7)}. Push it and open a pull request (Ship tab), merge it into main on GitHub, let Lovable sync, then paste the setup message.</p>}
+    </section>
+
+    <section className="ship-step failsafe">
+      <h3><Icon name="database" size={16} /> FAILSAFE capture: take everything, live</h3>
       <p className="muted small">Copies the whole backend out of the app from the inside: the live database (logins and passkeys included), every storage file, all secrets, Vault, and a map of every API for the agents. Nothing in Lovable is changed.</p>
 
       <ol className="fs-steps">
@@ -187,5 +207,6 @@ export function Failsafe({ onDatabaseChanged, restore }: { onDatabaseChanged: ()
       )}
       {element}
     </section>
+    </>
   );
 }

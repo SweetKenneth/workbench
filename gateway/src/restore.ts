@@ -103,7 +103,7 @@ export function planRestore(entries: TocEntry[]): RestorePlan {
 }
 
 export const quoteLiteral = (value: string) => `'${value.replace(/'/g, "''")}'`;
-const quoteIdent = (value: string) => `"${value.replace(/"/g, '""')}"`;
+export const quoteIdent = (value: string) => `"${value.replace(/"/g, '""')}"`;
 
 export interface Rewrite { from: string; to: string; label: string }
 
@@ -170,10 +170,14 @@ export async function streamRestore(
   let copying: string | null = null;
   let staging: { table: string; staged: string; columns: string[] } | null = null;
   const lines = readline.createInterface({ input: restore.stdout, crlfDelay: Infinity });
+  let psqlExited = false;
+  const psqlClosed = new Promise<number>((resolve) => psql.on('close', (code) => { psqlExited = true; resolve(code ?? 1); }));
   const emit = async (text: string) => {
-    if (!psql.stdin.write(`${text}\n`)) await new Promise((resolve) => psql.stdin.once('drain', resolve));
+    if (psqlExited) return;
+    if (!psql.stdin.write(`${text}\n`)) await Promise.race([new Promise((resolve) => psql.stdin.once('drain', resolve)), psqlClosed]);
   };
   for await (let line of lines) {
+    if (psqlExited) { restore.kill('SIGKILL'); break; }
     // pg_restore 17 writes a setting PostgreSQL 15 and 16 do not know; it is harmless to drop
     if (!copying && /^SET transaction_timeout = /.test(line)) continue;
     if (copying) {
@@ -212,13 +216,56 @@ export async function streamRestore(
   psql.stdin.end();
   const [restoreCode, psqlCode] = await Promise.all([
     new Promise<number>((resolve) => restore.on('close', (code) => resolve(code ?? 1))),
-    new Promise<number>((resolve) => psql.on('close', (code) => resolve(code ?? 1))),
+    psqlClosed,
   ]);
   clearTimeout(timer);
   fs.rmSync(listFile, { force: true });
   if (restoreCode !== 0) throw new Error(`pg_restore could not read the backup: ${lastLines(restoreErr, 6)}`);
   if (psqlCode !== 0) throw new Error(`rolled back: ${lastLines(psqlErr, 8)}`);
   return { rows, rewrites: counts };
+}
+
+/** The new project's auth columns, by table, for staged restores across auth versions. */
+export async function describeAuthColumns(env: NodeJS.ProcessEnv): Promise<Map<string, TargetColumn[]>> {
+  const described = await sql(env, `select coalesce(json_agg(json_build_object('t', table_name, 'n', column_name, 'dt', data_type, 'us', udt_schema, 'un', udt_name,
+    'nullable', is_nullable = 'YES', 'def', column_default is not null or is_identity = 'YES', 'gen', is_generated = 'ALWAYS') order by ordinal_position), '[]')
+    from information_schema.columns where table_schema = 'auth'`);
+  if (described.code !== 0) throw new Error(`Could not read the new project's auth tables: ${lastLines(described.stderr, 2)}`);
+  const stage = new Map<string, TargetColumn[]>();
+  for (const row of JSON.parse(described.stdout.trim() || '[]') as { t: string; n: string; dt: string; us: string; un: string; nullable: boolean; def: boolean; gen: boolean }[]) {
+    const type = row.dt === 'ARRAY' ? `${quoteIdent(row.us)}.${quoteIdent(row.un.slice(1))}[]` : row.dt === 'USER-DEFINED' ? `${quoteIdent(row.us)}.${quoteIdent(row.un)}` : row.dt;
+    const key = `auth.${row.t}`;
+    stage.set(key, [...(stage.get(key) ?? []), { name: row.n, type, nullable: row.nullable, hasDefault: row.def, generated: row.gen }]);
+  }
+  return stage;
+}
+
+/** One psql session, one transaction; produce() writes SQL and COPY data line by line. */
+export async function psqlTransaction(env: NodeJS.ProcessEnv, timeoutMs: number, log: (line: string) => void, produce: (emit: (line: string) => Promise<void>) => Promise<void>) {
+  const psql = spawn('psql', ['-X', '-q', '-v', 'ON_ERROR_STOP=1', '--single-transaction', '-f', '-'], { env, stdio: ['pipe', 'pipe', 'pipe'] });
+  let stderr = '';
+  psql.stderr.on('data', (chunk) => { stderr += chunk; for (const line of String(chunk).split('\n')) if (line.trim()) log(line.trim().slice(0, 300)); });
+  psql.stdout.on('data', () => undefined);
+  psql.stdin.on('error', () => undefined);
+  let exited = false;
+  const closed = new Promise<number>((resolve) => psql.on('close', (code) => { exited = true; resolve(code ?? 1); }));
+  const timer = setTimeout(() => psql.kill('SIGKILL'), timeoutMs);
+  const stopped = new Error('psql stopped');
+  const emit = async (line: string) => {
+    if (exited) throw stopped;
+    if (!psql.stdin.write(`${line}\n`)) await Promise.race([new Promise((resolve) => psql.stdin.once('drain', resolve)), closed]);
+    if (exited) throw stopped;
+  };
+  try {
+    await produce(emit);
+  } catch (error) {
+    if (error !== stopped) { psql.kill('SIGKILL'); clearTimeout(timer); throw error; }
+  } finally {
+    psql.stdin.end();
+  }
+  const code = await closed;
+  clearTimeout(timer);
+  if (code !== 0) throw new Error(`rolled back: ${lastLines(stderr, 8)}`);
 }
 
 export async function sql(env: NodeJS.ProcessEnv, statement: string, timeoutMs = 120_000) {
@@ -281,16 +328,7 @@ export async function restoreFull(input: FullRestoreInput) {
   if (plan.auth.length) {
     log(`Step 1 of 4: logins (${plan.auth.map((entry) => entry.name.split(' ')[0]).join(', ')})…`);
     // Auth versions differ between projects: rows go through a staging table and in by column name
-    const described = await sql(env, `select coalesce(json_agg(json_build_object('t', table_name, 'n', column_name, 'dt', data_type, 'us', udt_schema, 'un', udt_name,
-      'nullable', is_nullable = 'YES', 'def', column_default is not null or is_identity = 'YES', 'gen', is_generated = 'ALWAYS') order by ordinal_position), '[]')
-      from information_schema.columns where table_schema = 'auth'`);
-    if (described.code !== 0) throw new Error(`Could not read the new project's auth tables: ${lastLines(described.stderr, 2)}`);
-    const stage = new Map<string, TargetColumn[]>();
-    for (const row of JSON.parse(described.stdout.trim() || '[]') as { t: string; n: string; dt: string; us: string; un: string; nullable: boolean; def: boolean; gen: boolean }[]) {
-      const type = row.dt === 'ARRAY' ? `${quoteIdent(row.us)}.${quoteIdent(row.un.slice(1))}[]` : row.dt === 'USER-DEFINED' ? `${quoteIdent(row.us)}.${quoteIdent(row.un)}` : row.dt;
-      const key = `auth.${row.t}`;
-      stage.set(key, [...(stage.get(key) ?? []), { name: row.n, type, nullable: row.nullable, hasDefault: row.def, generated: row.gen }]);
-    }
+    const stage = await describeAuthColumns(env);
     const missingTables = plan.auth.map((entry) => entry.name.split(' ')[0]).filter((table) => !stage.has(`auth.${table}`));
     if (missingTables.length) warnings.push(`The new project has no auth table for: ${missingTables.join(', ')} (older auth version); those rows were left out.`);
     const authEntries = plan.auth.filter((entry) => stage.has(`auth.${entry.name.split(' ')[0]}`));

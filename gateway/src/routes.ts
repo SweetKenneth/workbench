@@ -18,7 +18,9 @@ import { assertProjectId, getProject, importRepository, listProjects, projectDir
 import { activeRun, EFFORTS, listRuns, startRun, stopRun, type Agent, type RunMode } from './runs.js';
 import { closePreviewProxy, ensurePreviewProxy, previewOrigin, previewProxyPort } from './preview-proxy.js';
 import { createVercelProject, deployFromGit, getDeployment, getVercelProject, githubRepoId, listDeployments, listVercelProjects, vercelToken } from './vercel.js';
-import { databaseInfo, deleteSource, downloadSource, planStep, runStep, setTarget, uploadSource, verifyRows } from './database.js';
+import { databaseInfo, deleteSource, downloadSource, kitSourceDir, planStep, runStep, setTarget, uploadSource, verifyRows } from './database.js';
+import { useKitBackup } from './kit.js';
+import { installKitInRepo, kitPrompts, WIRE_UP_PROMPT } from './kit-install.js';
 import { governanceInfo } from './governance.js';
 import { deleteSecret, secretInfo, setSecret } from './secrets.js';
 import { HttpError, readJson, readJsonFile, sendJson, str, writeJsonFile } from './util.js';
@@ -523,6 +525,14 @@ route('POST', '/api/v1/projects/:id/database/sources/from-link', async (ctx) => 
   }, { exclusiveKey: `database:${id}`, detail: { host } });
   return { jobId: job.id };
 });
+route('POST', '/api/v1/projects/:id/database/sources/:source/use', async (ctx) => {
+  const id = pid(ctx);
+  const body = await readJson(ctx.req);
+  const passphrase = body.passphrase === undefined || body.passphrase === '' ? null : str(body.passphrase, 'passphrase', { max: 500 });
+  const result = useKitBackup(id, kitSourceDir(id, ctx.params.source), passphrase);
+  audit({ action: 'database.use_kit_backup', projectId: id, outcome: 'ok', detail: { sourceId: ctx.params.source, unlocked: result.unlocked, secrets: result.secrets, files: result.files } });
+  return result;
+});
 route('DELETE', '/api/v1/projects/:id/database/sources/:source', (ctx) => {
   deleteSource(pid(ctx), ctx.params.source);
   return { deleted: true };
@@ -622,6 +632,13 @@ route('POST', '/api/v1/projects/:id/capture/:what', async (ctx) => {
   return { jobId: job.id };
 });
 
+route('GET', '/api/v1/failsafe-kit', async () => ({ prompts: await kitPrompts(), wireUpPrompt: WIRE_UP_PROMPT }));
+route('POST', '/api/v1/projects/:id/failsafe-kit/install', async (ctx) => {
+  const id = pid(ctx);
+  const result = await installKitInRepo(id);
+  audit({ action: 'failsafe_kit.install', projectId: id, outcome: 'ok', detail: { branch: result.branch, commit: result.commit } });
+  return result;
+});
 route('PUT', '/api/v1/settings/supabase-token', async (ctx) => {
   const body = await readJson(ctx.req);
   const token = str(body.token, 'token', { max: 500 }).trim();

@@ -53,3 +53,7 @@ A real subscription run on either agent, real GitHub and Vercel calls, a real Lo
 ## FAILSAFE end-to-end test
 
 `node scripts/test/e2e-failsafe.mjs` (after `npm run build` in `gateway/`). Needs PostgreSQL on 127.0.0.1:5433 (user `postgres`, trust) with pgvector, `deno`, and the PostgreSQL 17 client (the test puts `/usr/lib/postgresql/17/bin` first, as the server installer does). It builds a Supabase-shaped source app (`scripts/test/fixtures/`) with logins and a passkey, a sign-up trigger, a `brain` schema with vectors, storage policies, realtime, Vault and a scheduled job, runs the generated capture function under Deno against stand-ins for Storage, REST and the Management API (`scripts/test/fake-supabase.mjs`), and moves everything into an empty Supabase-shaped target. 11 checks.
+
+## FAILSAFE kit end-to-end test
+
+`node scripts/test/e2e-kit.mjs`. Same needs as the FAILSAFE test, plus network for Deno to fetch `npm:postgres` once (set `DENO_TLS_CA_STORE=system` behind a proxy). Runs the kit's edge function under Deno against a Supabase-shaped app, drives it with the admin page's own runner, checks the zip with `unzip -t`, imports the backup into Workbench by link and by zip, restores into an empty target and copies storage and secrets. 9 checks.

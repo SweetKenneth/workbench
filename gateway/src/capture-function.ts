@@ -23,7 +23,7 @@ const TOKEN_SHA256 = ${JSON.stringify(input.tokenSha256)};
 const PUBLIC_KEY = ${JSON.stringify(input.publicKeySpkiB64)};
 const EXPIRES_AT = ${input.expiresAt};
 const SKIP_PREFIXES = ["SUPABASE_", "SB_", "DENO_"];
-const SYSTEM_NAMES = new Set(["PATH", "HOME", "HOSTNAME", "PWD", "LANG", "TZ", "TERM", "SHLVL", "_", "USER", "LC_ALL"]);
+const SYSTEM_NAMES = new Set(["PATH", "HOME", "HOSTNAME", "PWD", "LANG", "TZ", "TERM", "SHLVL", "_", "USER", "LC_ALL", "NO_COLOR", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "no_proxy", "all_proxy"]);
 
 const enc = new TextEncoder();
 const b64 = (bytes: ArrayBuffer | Uint8Array) => {
