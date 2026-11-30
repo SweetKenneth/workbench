@@ -202,6 +202,11 @@ note "Claude Code $(as_user 'claude --version 2>/dev/null' | head -1), Codex $(a
 
 # ----------------------------------------------------------------------------- code
 bold "4/7 Workbench code"
+# No token given: borrow root's GitHub CLI sign-in (gh auth login), if there is one.
+if [ -z "${WB_GITHUB_TOKEN:-}" ] && command -v gh >/dev/null; then
+  WB_GITHUB_TOKEN="$(gh auth token -h github.com 2>/dev/null || awk '/oauth_token:/ {print $2; exit}' /root/.config/gh/hosts.yml 2>/dev/null || true)"
+  [ -n "$WB_GITHUB_TOKEN" ] && note "Using your GitHub sign-in from gh to download the code (not copied to the $WB_USER user)."
+fi
 ASKPASS=""
 if [ -n "${WB_GITHUB_TOKEN:-}" ]; then
   ASKPASS="$WB_HOME/.wb-askpass"
@@ -355,7 +360,7 @@ case "\${1:-}" in
   stop)    sudo systemctl stop workbench && echo "Stopped until you run: workbench start" ;;
   start)   sudo systemctl start workbench && echo "Started." ;;
   signin)  sudo -u $WB_USER -H bash -lc 'claude auth login --claudeai; codex login --device-auth' ;;
-  update)  echo "Run: sudo WB_GITHUB_TOKEN=<token> bash $APP/scripts/server-bootstrap.sh" ;;
+  update)  echo "Run: cd /root/wbsrc, git pull, then bash /root/wbsrc/scripts/server-bootstrap.sh" ;;
   *)       echo "workbench status | logs | restart | stop | start | signin | update" ;;
 esac
 EOF
@@ -371,5 +376,5 @@ cat <<EOF
                          (each prints a link and a code; finish both on your phone)
                          or later inside Workbench: Settings > Agents
   Everyday commands:     workbench status | logs | restart | stop | start
-  Update later:          run this script again with WB_GITHUB_TOKEN set
+  Update later:          workbench update (shows the steps)
 EOF

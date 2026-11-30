@@ -18,23 +18,23 @@ What it guarantees on a shared server:
 
 Server `crckbl-czds` > Volumes > Create Volume: 50 GB, mount option **Automatic**, file system **ext4**. The installer finds the Volume by itself, puts all of Workbench on it, and adds a 4 GB swapfile there if the server has none.
 
-## 2. Make a read-only GitHub token (iPhone, 2 minutes)
+## 2 and 3. Sign in to GitHub and run the install
 
-GitHub > Settings > Developer settings > Personal access tokens > Fine-grained tokens > Generate new token:
+The Hetzner web console loses the Shift key on pasted text (`_` becomes `-`, `:` becomes `;`), so these commands avoid Shift characters entirely. Type or paste them one at a time, pressing Enter after each:
 
-- Repository access: Only select repositories > `SweetKenneth/workbench`
-- Permissions: Contents > **Read-only** (nothing else)
-- Expiration: 7 days
-
-It's used once to download the code and is never saved on the server. For later updates, make a fresh one the same way.
-
-## 3. Run the install
-
-Logged in as root (the Hetzner web console works), paste this one line:
-
-```bash
-read -rsp "Paste GitHub token, then Enter: " WB_GITHUB_TOKEN; echo; export WB_GITHUB_TOKEN; curl -fsSL -H "Authorization: token $WB_GITHUB_TOKEN" -o /root/wb.sh https://raw.githubusercontent.com/SweetKenneth/workbench/main/scripts/server-bootstrap.sh && bash /root/wb.sh
 ```
+apt update
+apt install -y gh
+gh auth login -h github.com -p https -w
+gh repo clone sweetkenneth/workbench /root/wbsrc
+bash /root/wbsrc/scripts/server-bootstrap.sh
+```
+
+`gh auth login` asks a question (press Enter), then shows an 8-character code. In Chrome go to github.com/login/device, type the code and approve. The installer borrows that sign-in to download the code; it is not given to the Workbench user. Afterwards you can sign gh out with `gh auth logout -h github.com`.
+
+From a normal SSH session (where Shift works) you can instead use a read-only token: `WB_GITHUB_TOKEN=<token> bash server-bootstrap.sh`.
+
+Use a passphrase of lowercase letters and numbers only (at least 12 characters), since it is typed in the same console.
 
 It asks you to confirm after the server check, then to set your Workbench passphrase, and, the first time, to sign the server into Tailscale (it prints a link; open it on the iPhone). Expect 10 to 15 minutes, mostly the build.
 
@@ -60,7 +60,7 @@ workbench logs       # last 100 lines of the service and engine logs
 workbench restart | stop | start
 ```
 
-To update after new commits: make a fresh token and repeat step 3. It pulls, rebuilds and restarts, and leaves your settings, projects and sign-ins alone.
+To update after new commits: `cd /root/wbsrc` then `git pull`, then `bash /root/wbsrc/scripts/server-bootstrap.sh` (sign gh in again first if you signed it out). It pulls, rebuilds and restarts, and leaves your settings, projects and sign-ins alone.
 
 ## Why not Supabase or Vercel
 
