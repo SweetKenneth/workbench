@@ -86,8 +86,8 @@ export default function FailsafePanel() {
 
       {link && (
         <section className="space-y-2 rounded-lg border p-4">
-          <h2 className="font-medium">Workbench link for {link.id}</h2>
-          <p className="text-sm text-muted-foreground">Copied. Paste it into Workbench (Database → Download link). It works for 7 days.</p>
+          <h2 className="font-medium">Command Handler link for {link.id}</h2>
+          <p className="text-sm text-muted-foreground">Copied. Paste it into Command Handler (Database → Download link). It works for 7 days.</p>
           <textarea readOnly className="h-24 w-full rounded-md border bg-background p-2 font-mono text-xs" value={link.url} onFocus={(e) => e.currentTarget.select()} />
         </section>
       )}
@@ -102,7 +102,7 @@ export default function FailsafePanel() {
               <p className="text-xs text-muted-foreground">{b.finishedAt ? `${new Date(b.finishedAt).toLocaleString()}, ${b.tables} tables, ${b.rows} rows, ${b.files} files, ${b.secrets ? "secrets included" : "no secrets"}` : "Not finished"}</p>
               {b.finishedAt && (
                 <div className="mt-2 flex flex-wrap gap-2">
-                  <button className="rounded-md border px-3 py-1.5 text-sm disabled:opacity-50" disabled={busy} onClick={() => copyLink(b.id)}>Copy Workbench link</button>
+                  <button className="rounded-md border px-3 py-1.5 text-sm disabled:opacity-50" disabled={busy} onClick={() => copyLink(b.id)}>Copy Command Handler link</button>
                   <button className="rounded-md border px-3 py-1.5 text-sm disabled:opacity-50" disabled={busy} onClick={() => download(b.id)}>Download zip</button>
                   <button className="rounded-md border px-3 py-1.5 text-sm text-red-600 disabled:opacity-50" disabled={busy} onClick={() => remove(b.id)}>Delete</button>
                 </div>

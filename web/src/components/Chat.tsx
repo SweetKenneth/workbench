@@ -72,12 +72,13 @@ function extractPlan(message: ChatMessage): boolean {
   return /implementation plan/i.test(message.content);
 }
 
-export function Chat({ mobile, onToggleSidebar, onShowTab }: { mobile?: boolean; onToggleSidebar?: () => void; onShowTab: (tab: OutputTab) => void }) {
+export function Chat({ mobile, onToggleSidebar, onShowTab, prefill: incoming }: { mobile?: boolean; onToggleSidebar?: () => void; onShowTab: (tab: OutputTab) => void; prefill?: { text: string; mode: 'plan' | 'build'; nonce: number } | null }) {
   const { project, messages, run, runs, runStatusText, git, connected, hasMoreMessages, loadOlderMessages, stopRun, diagnostics } = useWorkspace();
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const items = useMemo(() => groupMessages(messages), [messages]);
   const [prefill, setPrefill] = useState<{ text: string; mode: 'plan' | 'build'; nonce: number } | null>(null);
+  useEffect(() => { if (incoming) setPrefill(incoming); }, [incoming]);
   const runsById = useMemo(() => new Map(runs.map((item) => [item.id, item])), [runs]);
 
   useEffect(() => {

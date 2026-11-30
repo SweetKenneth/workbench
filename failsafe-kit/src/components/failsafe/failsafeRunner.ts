@@ -92,8 +92,8 @@ export async function buildZip(invoke: Invoke, id: string, fetcher: typeof fetch
   const total = Object.keys(files).length + storage.length;
   const estimate = manifest.tables.reduce((n: number, t: any) => n + t.parts.reduce((m: number, p: any) => m + p.bytes, 0), 0)
     + manifest.storage.objects.reduce((n: number, o: any) => n + o.size, 0);
-  if (estimate > ZIP_LIMIT_BYTES) throw new Error(`This backup is ${(estimate / 1e9).toFixed(1)} GB, too big to zip on this device. Use "Copy Workbench link" instead.`);
-  if (total > 65000) throw new Error(`This backup has ${total} files, too many for one zip on this device. Use "Copy Workbench link" instead.`);
+  if (estimate > ZIP_LIMIT_BYTES) throw new Error(`This backup is ${(estimate / 1e9).toFixed(1)} GB, too big to zip on this device. Use "Copy Command Handler link" instead.`);
+  if (total > 65000) throw new Error(`This backup has ${total} files, too many for one zip on this device. Use "Copy Command Handler link" instead.`);
   const entries: { name: string; data: Uint8Array }[] = [];
   let done = 0;
   for (const [name, url] of Object.entries(files) as [string, string][]) {

@@ -4,6 +4,12 @@ import { get, setUnauthorizedHandler } from './api';
 import { WorkspaceProvider } from './store';
 import { Login } from './components/Login';
 import { Shell } from './components/Shell';
+import '@fontsource/figtree/latin-400.css';
+import '@fontsource/figtree/latin-500.css';
+import '@fontsource/figtree/latin-600.css';
+import '@fontsource/figtree/latin-700.css';
+import '@fontsource/exo-2/latin-700-italic.css';
+import '@fontsource/exo-2/latin-800-italic.css';
 import './styles.css';
 
 function App() {

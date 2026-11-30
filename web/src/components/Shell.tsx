@@ -5,11 +5,11 @@ import { Resizer, useKeyboardInset, useMedia, usePersistentNumber } from './ui';
 import { Sidebar } from './Sidebar';
 import { Chat } from './Chat';
 import { Output, type OutputTab } from './Output';
-import { ProjectPanel } from './ProjectPanel';
+import { Home } from './Home';
+import { BuildScreen, MoreScreen, ProjectsScreen, ScreenHeader } from './Screens';
 import { ImportDialog } from './ImportDialog';
 import { SettingsDialog } from './SettingsDialog';
 
-export type MobileView = 'chat' | 'preview' | 'code' | 'project';
 
 export function Shell({ onSignedOut }: { onSignedOut: () => void }) {
   const mobile = useMedia('(max-width: 820px), (max-height: 500px) and (pointer: coarse)');
@@ -79,48 +79,53 @@ function DesktopShell({ openImport, openSettings }: { openImport: () => void; op
   );
 }
 
+export type MobileTab = 'home' | 'projects' | 'chat' | 'build' | 'more';
+export type MobileScreen = MobileTab | 'code' | 'changes' | 'checks' | 'logs' | 'preview' | 'history' | 'ship' | 'database';
+const TABS: Array<{ id: MobileTab; label: string; icon: Parameters<typeof Icon>[0]['name'] }> = [
+  { id: 'home', label: 'Home', icon: 'home' },
+  { id: 'projects', label: 'Projects', icon: 'project' },
+  { id: 'chat', label: 'Chat', icon: 'chat' },
+  { id: 'build', label: 'Build', icon: 'hammer' },
+  { id: 'more', label: 'More', icon: 'more' },
+];
+const TITLES: Record<string, string> = { code: 'Code', changes: 'Changes', checks: 'Checks', logs: 'Logs', preview: 'Preview', history: 'History', ship: 'Ship and deploy', database: 'Database' };
+
 function MobileShell({ openImport, openSettings }: { openImport: () => void; openSettings: () => void }) {
   const { project, run } = useWorkspace();
-  const [view, setView] = useState<MobileView>(() => (localStorage.getItem('wb.mobileView') as MobileView) || 'chat');
-  const [codeTab, setCodeTab] = useState<OutputTab>('code');
-  const go = (next: MobileView) => {
-    setView(next);
-    try {
-      localStorage.setItem('wb.mobileView', next);
-    } catch {
-      /* private mode */
-    }
+  const [screen, setScreen] = useState<MobileScreen>(() => (localStorage.getItem('wb.mobileScreen') as MobileScreen) || 'home');
+  const [parent, setParent] = useState<MobileTab>('more');
+  const [prefill, setPrefill] = useState<{ text: string; mode: 'plan' | 'build'; nonce: number } | null>(null);
+  const go = (next: MobileScreen) => {
+    if (!TABS.some((t) => t.id === next)) setParent(TABS.some((t) => t.id === screen) ? (screen as MobileTab) : parent);
+    setScreen(next);
+    try { localStorage.setItem('wb.mobileScreen', next); } catch { /* private mode */ }
   };
-  const effectiveView = project ? view : 'project';
-  const tabs: Array<{ id: MobileView; label: string; icon: Parameters<typeof Icon>[0]['name'] }> = [
-    { id: 'chat', label: 'Chat', icon: 'chat' },
-    { id: 'preview', label: 'Preview', icon: 'preview' },
-    { id: 'code', label: 'Code', icon: 'code' },
-    { id: 'project', label: 'Project', icon: 'project' },
-  ];
+  const openChat = (fill?: { text: string; mode: 'plan' | 'build' }) => {
+    if (fill) setPrefill({ ...fill, nonce: Date.now() });
+    go('chat');
+  };
+  const needsProject = !['home', 'projects', 'more'].includes(screen);
+  const current: MobileScreen = !project && needsProject ? 'home' : screen;
+  const activeTab: MobileTab = TABS.some((t) => t.id === current) ? (current as MobileTab) : parent;
   return (
     <div className="mobile">
       <main className="mobile-view">
-        {effectiveView === 'chat' && <Chat mobile onShowTab={(tab) => { if (tab === 'preview') go('preview'); else { setCodeTab(tab); go('code'); } }} />}
-        {effectiveView === 'preview' && <Output tab="preview" onTab={() => undefined} mobile />}
-        {effectiveView === 'code' && (
-          <div className="mobile-code">
-            <div className="segmented scroll-x" role="tablist">
-              {(['code', 'changes', 'checks', 'logs'] as OutputTab[]).map((tab) => (
-                <button key={tab} role="tab" aria-selected={codeTab === tab} className={codeTab === tab ? 'on' : ''} onClick={() => setCodeTab(tab)}>
-                  {{ code: 'Files', changes: 'Changes', checks: 'Checks', logs: 'Logs' }[tab as 'code']}
-                </button>
-              ))}
-            </div>
-            <Output tab={codeTab} onTab={setCodeTab} mobile />
+        {current === 'home' && <Home go={go} openChat={openChat} openSettings={openSettings} />}
+        {current === 'projects' && <ProjectsScreen openImport={openImport} onOpened={() => go('home')} />}
+        {current === 'chat' && <Chat mobile prefill={prefill} onShowTab={(tab) => go(tab)} />}
+        {current === 'build' && <BuildScreen go={go} />}
+        {current === 'more' && <MoreScreen go={go} openSettings={openSettings} />}
+        {TITLES[current] && (
+          <div className="screen">
+            <ScreenHeader title={TITLES[current]} onBack={() => go(parent)} />
+            <div className="screen-body"><Output tab={current as OutputTab} onTab={(tab) => go(tab)} mobile /></div>
           </div>
         )}
-        {effectiveView === 'project' && <ProjectPanel openImport={openImport} openSettings={openSettings} onOpened={() => go('chat')} />}
       </main>
       <nav className="tabbar" aria-label="Views">
-        {tabs.map((tab) => (
-          <button key={tab.id} className={effectiveView === tab.id ? 'on' : ''} onClick={() => go(tab.id)} disabled={!project && tab.id !== 'project'} aria-current={effectiveView === tab.id}>
-            <Icon name={tab.icon} size={22} />
+        {TABS.map((tab) => (
+          <button key={tab.id} className={activeTab === tab.id ? 'on' : ''} onClick={() => go(tab.id)} disabled={!project && (tab.id === 'chat' || tab.id === 'build')} aria-current={activeTab === tab.id}>
+            <Icon name={tab.icon} size={22} strokeWidth={tab.id === 'more' ? 2.8 : 1.6} />
             <span>{tab.label}</span>
             {tab.id === 'chat' && run && <i className="tab-dot" aria-label="Agent running" />}
           </button>

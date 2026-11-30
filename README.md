@@ -1,4 +1,6 @@
-# Workbench
+# Command Handler
+
+CommandHandler.com. Internally the code and server still use the name "workbench" (repository, service, folders).
 
 A private, single-owner coding workspace for your existing GitHub projects. Open it on your iPhone or a laptop, pick a repository, choose Claude Code or Codex, plan a change, build it on a working branch, watch the preview update, review the diff, then push and deploy a preview through GitHub and Vercel.
 

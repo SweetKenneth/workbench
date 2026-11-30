@@ -123,7 +123,7 @@ export function Database() {
 
       <section className="ship-step">
         <h3><Icon name="upload" size={16} /> Backups to bring over</h3>
-        <p className="muted small">Lovable's database export (a pg_dump file from Database → Settings → Export data), a FAILSAFE backup (the Workbench link or zip from the app's FAILSAFE page) or an older FAILSAFE recovery set (.zip). For big files, paste the download link: the server fetches it directly, so nothing large goes through your phone. Files stay on the server.</p>
+        <p className="muted small">Lovable's database export (a pg_dump file from Database → Settings → Export data), a FAILSAFE backup (the Command Handler link or zip from the app's FAILSAFE page) or an older FAILSAFE recovery set (.zip). For big files, paste the download link: the server fetches it directly, so nothing large goes through your phone. Files stay on the server.</p>
         <label className="field"><span>Download link</span><input value={link} placeholder="https://… (copy the export's download link)" onChange={(e) => setLink(e.target.value)} autoCapitalize="off" autoCorrect="off" inputMode="url" /></label>
         <input ref={fileInput} type="file" hidden onChange={(e) => { const file = e.target.files?.[0]; if (file) void upload(file); e.target.value = ''; }} />
         <div className="row-actions">

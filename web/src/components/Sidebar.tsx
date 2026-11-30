@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useWorkspace } from '../store';
 import { Icon } from '../icons';
+import { Wordmark } from './Brand';
 import { timeAgo } from './ui';
 import { FileTree } from './FileTree';
 import { History } from './History';
@@ -53,7 +54,7 @@ export function Sidebar({ openImport, openSettings, onOpenFile, onOpenHistory }:
   return (
     <div className="sidebar">
       <header className="sidebar-head">
-        <span className="wordmark">Workbench</span>
+        <Wordmark size="sm" />
         <span className={`engine-dot ${engineOk ? 'ok' : 'down'}`} title={engineOk ? 'Engine connected' : status?.engine?.error ?? 'Engine offline'} />
       </header>
       <div className="sidebar-section">
