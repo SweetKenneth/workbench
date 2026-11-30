@@ -16,19 +16,7 @@ What it guarantees on a shared server:
 
 ## 1. Attach a Volume (Hetzner console, 2 minutes)
 
-Server `crckbl-czds` > Volumes > Create Volume: 50 GB, mount option **Automatic**, file system **ext4**. Then note the mount path in the server's terminal:
-
-```bash
-df -h | grep HC_Volume        # e.g. /mnt/HC_Volume_101234567
-```
-
-Optional swapfile on the Volume (replace the path):
-
-```bash
-V=/mnt/HC_Volume_101234567
-fallocate -l 4G $V/swapfile && chmod 600 $V/swapfile && mkswap $V/swapfile && swapon $V/swapfile
-echo "$V/swapfile none swap sw,nofail 0 0" >> /etc/fstab
-```
+Server `crckbl-czds` > Volumes > Create Volume: 50 GB, mount option **Automatic**, file system **ext4**. The installer finds the Volume by itself, puts all of Workbench on it, and adds a 4 GB swapfile there if the server has none.
 
 ## 2. Make a read-only GitHub token (iPhone, 2 minutes)
 
@@ -42,17 +30,15 @@ It's used once to download the code and is never saved on the server. For later 
 
 ## 3. Run the install
 
-Use SSH from the iPhone (Termius or Blink) rather than the Hetzner web console, which is unreliable with pasted text. Logged in as root, paste this, with your Volume path:
+Logged in as root (the Hetzner web console works), paste this one line:
 
 ```bash
-read -rsp "GitHub token: " WB_GITHUB_TOKEN; echo; export WB_GITHUB_TOKEN
-curl -fsSL -H "Authorization: token $WB_GITHUB_TOKEN" https://raw.githubusercontent.com/SweetKenneth/workbench/main/scripts/server-bootstrap.sh -o /root/wb-bootstrap.sh \
-  && WB_HOME=/mnt/HC_Volume_101234567/workbench bash /root/wb-bootstrap.sh
+read -rsp "Paste GitHub token, then Enter: " WB_GITHUB_TOKEN; echo; export WB_GITHUB_TOKEN; curl -fsSL -H "Authorization: token $WB_GITHUB_TOKEN" -o /root/wb.sh https://raw.githubusercontent.com/SweetKenneth/workbench/main/scripts/server-bootstrap.sh && bash /root/wb.sh
 ```
 
 It asks you to confirm after the server check, then to set your Workbench passphrase, and, the first time, to sign the server into Tailscale (it prints a link; open it on the iPhone). Expect 10 to 15 minutes, mostly the build.
 
-If Tailscale says HTTPS isn't enabled: Tailscale admin console > DNS > enable HTTPS Certificates, then run the last line again. Until then the script falls back to the server's private Tailscale address.
+If Tailscale says HTTPS isn't enabled: Tailscale admin console > DNS > enable HTTPS Certificates, then run `bash /root/wb.sh` again. Until then the script falls back to the server's private Tailscale address.
 
 ## 4. Sign in the agents
 

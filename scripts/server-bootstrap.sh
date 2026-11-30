@@ -54,6 +54,17 @@ CPUS="$(nproc)"
 MEM_TOTAL_KB="$(awk '/MemTotal/ {print $2}' /proc/meminfo)"
 MEM_AVAIL_KB="$(awk '/MemAvailable/ {print $2}' /proc/meminfo)"
 SWAP_KB="$(awk '/SwapTotal/ {print $2}' /proc/meminfo)"
+# On a first install with no WB_HOME, use the attached Hetzner Volume if there is exactly one.
+if [ -z "${WB_HOME:-}" ] && ! id "$WB_USER" >/dev/null 2>&1; then
+  VOLS=()
+  for v in /mnt/HC_Volume_*; do mountpoint -q "$v" 2>/dev/null && VOLS+=("$v"); done
+  if [ "${#VOLS[@]}" -eq 1 ]; then
+    WB_HOME="${VOLS[0]}/workbench"
+    printf '  Found your Volume at %s: Workbench will live there.\n' "${VOLS[0]}"
+  elif [ "${#VOLS[@]}" -gt 1 ]; then
+    die "more than one Volume is attached; run again with WB_HOME=/mnt/HC_Volume_<id>/workbench to pick one."
+  fi
+fi
 WB_HOME="${WB_HOME:-$(getent passwd "$WB_USER" | cut -d: -f6)}"
 WB_HOME="${WB_HOME:-/home/$WB_USER}"
 probe="$WB_HOME"; while [ ! -e "$probe" ]; do probe="$(dirname "$probe")"; done
@@ -80,7 +91,15 @@ if [ "$HOME_DEV" = "$ROOT_DEV" ] && [ "$DISK_FREE_GB" -lt 40 ]; then
   warn "Workbench would share the system disk, which has ${DISK_FREE_GB} GB free. Workbench needs about 3 GB plus 0.5 to 2 GB per project, and a full disk would break your other jobs. Recommended: attach a Volume and run again with WB_HOME=/mnt/HC_Volume_<id>/workbench (docs/SERVER.md)."
 fi
 [ "$DISK_FREE_GB" -lt 10 ] && die "only ${DISK_FREE_GB} GB free for Workbench."
-[ "$SWAP_KB" -eq 0 ] && warn "No swap. Consider adding a swapfile so a build spike can't push other jobs out of memory (this script does not change it)."
+ADD_SWAP=0
+if [ "$SWAP_KB" -eq 0 ]; then
+  if [ "$HOME_DEV" != "$ROOT_DEV" ]; then
+    ADD_SWAP=1
+    note "No swap: a 4 GB swapfile will be added on Workbench's disk, as a cushion against memory spikes."
+  else
+    warn "No swap. Consider adding a swapfile so a build spike can't push other jobs out of memory (this script does not change it)."
+  fi
+fi
 
 if [ -n "${WB_MEMORY_MAX:-}" ]; then
   MEM_MAX="$WB_MEMORY_MAX"
@@ -96,6 +115,16 @@ if [ "${WB_YES:-}" != "1" ]; then
   printf '\nContinue with the install? [y/N] '
   read -r answer
   [[ "$answer" =~ ^[Yy] ]] || die "nothing was changed."
+fi
+
+if [ "$ADD_SWAP" = 1 ]; then
+  SWAPFILE="$(df --output=target "$probe" | tail -1)/swapfile"
+  if [ ! -f "$SWAPFILE" ]; then
+    fallocate -l 4G "$SWAPFILE" && chmod 600 "$SWAPFILE" && mkswap -q "$SWAPFILE" >/dev/null
+  fi
+  swapon "$SWAPFILE" 2>/dev/null || true
+  grep -q "^$SWAPFILE " /etc/fstab || echo "$SWAPFILE none swap sw,nofail 0 0" >> /etc/fstab
+  note "Swapfile on at $SWAPFILE."
 fi
 
 # ----------------------------------------------------------------------------- packages
