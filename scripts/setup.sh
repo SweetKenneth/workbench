@@ -40,6 +40,14 @@ fi
 git checkout --quiet workbench
 grep -q "WORKBENCH_PATCH_LEVEL = '$patch_level'" lib/workbench/version.ts || { echo "Engine patch level mismatch."; exit 1; }
 
+# Node caps its own memory at about half of the machine's. On a 4 GB server that is about
+# 1.9 GB, and the engine's Next.js build needs more (it builds with 2.5 GB). Builds get 3 GB
+# on machines under 12 GB; larger machines keep Node's own, higher default.
+mem_kb="$(awk '/^MemTotal/ {print $2}' /proc/meminfo 2>/dev/null || echo 0)"
+if [ "${mem_kb:-0}" -gt 0 ] && [ "$mem_kb" -lt 12582912 ]; then
+  export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--max-old-space-size=${WB_BUILD_HEAP_MB:-3072}"
+fi
+
 say "2/5 Engine: install and build (this takes a few minutes the first time)"
 ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm install --no-audit --no-fund
 npx prisma generate >/dev/null

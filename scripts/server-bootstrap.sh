@@ -240,7 +240,14 @@ fi
 rm -f "$ASKPASS"
 
 bold "5/7 Build (a few minutes; runs at low priority so other jobs keep their speed)"
-as_user "cd '$APP' && nice -n 10 ionice -c2 -n7 ./scripts/setup.sh"
+# Pause the running workspace so the build gets its memory, and so the old engine is not
+# serving files the build is replacing. Step 7 starts it again.
+if systemctl is-active --quiet workbench 2>/dev/null; then
+  systemctl stop workbench
+  note "Paused Workbench while it builds. It starts again at the end."
+fi
+as_user "cd '$APP' && nice -n 10 ionice -c2 -n7 ./scripts/setup.sh" \
+  || die "the build failed, so Workbench is still paused. Send a photo of the lines above. To start the previous version: workbench start"
 
 # ----------------------------------------------------------------------------- tailscale
 set_env() { # set_env KEY VALUE in workbench.env
