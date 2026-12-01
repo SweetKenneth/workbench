@@ -20,7 +20,7 @@ import { engine, followEngineEvents, type EngineEvent } from './engine.js';
 import { git, headSha, isProtectedBranch, currentBranch } from './git.js';
 import { projectDir, readMeta } from './projects.js';
 import { governanceCheck } from './governance.js';
-import { HttpError, newId } from './util.js';
+import { HttpError, newId, readJsonFile } from './util.js';
 
 export type RunMode = 'plan' | 'build';
 export type Agent = 'claude' | 'codex';
@@ -38,6 +38,9 @@ export interface RunRecord {
   mode: RunMode;
   agent: Agent;
   model: string | null;
+  /** The model the engine actually ran, as a display name (for example "Claude Opus 4.5") */
+  modelName?: string | null;
+  replyStyle?: ReplyStyle;
   effort: string | null;
   prompt: string;
   kind: 'user' | 'repair';
@@ -83,6 +86,14 @@ export function activeRun(projectId: string): RunRecord | null {
   return [...runs.values()].find((run) => run.projectId === projectId && run.status === 'running') ?? null;
 }
 
+export type ReplyStyle = 'friendly' | 'detailed';
+
+/** How the agents write their replies: plain-English summaries (default) or the full technical write-up */
+export function replyStyle(): ReplyStyle {
+  const all = readJsonFile<Record<string, string>>(path.join(config.dataDir, 'settings.json'), {});
+  return all['reply.style'] === 'detailed' ? 'detailed' : 'friendly';
+}
+
 export interface StartRunInput {
   prompt: string;
   mode: RunMode;
@@ -122,6 +133,8 @@ export async function startRun(projectId: string, input: StartRunInput): Promise
     mode: input.mode,
     agent: input.agent,
     model: input.model,
+    modelName: null,
+    replyStyle: replyStyle(),
     effort: input.effort,
     prompt: input.prompt,
     kind: input.kind ?? 'user',
@@ -143,7 +156,7 @@ export async function startRun(projectId: string, input: StartRunInput): Promise
   follow(projectId);
 
   try {
-    await engine(`/api/chat/${projectId}/act`, {
+    const started = await engine<{ modelName?: string }>(`/api/chat/${projectId}/act`, {
       method: 'POST',
       timeoutMs: 120_000,
       body: {
@@ -153,9 +166,11 @@ export async function startRun(projectId: string, input: StartRunInput): Promise
         selectedModel: input.model ?? undefined,
         reasoningEffort: input.effort ?? undefined,
         requestId: run.id,
+        replyStyle: run.replyStyle,
         images: (input.images ?? []).map((image) => ({ name: image.name, base64_data: image.base64, mime_type: image.mimeType })),
       },
     });
+    if (started?.modelName) run.modelName = String(started.modelName).slice(0, 80);
   } catch (error) {
     runs.delete(run.id);
     throw error;

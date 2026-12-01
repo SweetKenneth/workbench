@@ -1,8 +1,8 @@
 # Engine patches
 
-Upstream: `https://github.com/anymorph-ai/Claudable` at `321469f` (v3.2.1), recorded in `engine/UPSTREAM`. The seven files in `engine/patches/` are `git format-patch` output, applied with `git am` by `scripts/setup.sh`. New logic lives in new files under `lib/workbench/` and `app/api/workbench/`, so the edits to upstream files stay small.
+Upstream: `https://github.com/anymorph-ai/Claudable` at `321469f` (v3.2.1), recorded in `engine/UPSTREAM`. The eight files in `engine/patches/` are `git format-patch` output, applied with `git am` by `scripts/setup.sh`. When an update raises `patch_level` in `engine/UPSTREAM`, setup rebuilds the engine branch from the pinned commit with every patch, so existing installs pick up new patches. New logic lives in new files under `lib/workbench/` and `app/api/workbench/`, so the edits to upstream files stay small.
 
-The gateway checks `GET /api/workbench/health` and refuses to run agents unless the engine reports patch level `workbench-1`.
+The gateway checks `GET /api/workbench/health` and refuses to run agents unless the engine reports patch level `workbench-2`.
 
 ## What changed and why
 
@@ -24,6 +24,9 @@ The gateway checks `GET /api/workbench/health` and refuses to run agents unless 
 | Codex settings | Six settings Codex 0.172 no longer recognises, which add a warning event to every run | Removed |
 | Codex sign-in | `codex login` (browser redirect to localhost on the dev machine, so it fails from a phone) | `codex login --device-auth` with code parsing |
 | Inspector script | Written into the project | Served at `GET /api/workbench/inspector` for the gateway's preview proxy to inject |
+| Run instructions | Plan and build instructions in the system prompt | Sent with each request in a `<workbench-run-instructions>` block. Claude Code reuses a resumed session's original system prompt, so a build run in a session that began as a plan run used to receive plan instructions |
+| Reply style | None | `replyStyle: friendly or detailed` on `POST /api/chat/:id/act`. Friendly (the default) asks for a plain summary first, little routine technical detail, an occasional offer of more, and lets Plan answer a plain question without a plan |
+| Model reporting | `POST /act` returns only the request id | Also returns `model` and `modelName`, the model the engine actually ran, so replies can be labelled with it |
 
 ## Tests
 

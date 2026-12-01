@@ -1,6 +1,7 @@
 // Minimal, safe Markdown for agent replies: fenced code, inline code, bold, italics,
 // headings, lists and links. Everything is rendered as React text, never as HTML.
 import { Fragment, type ReactNode } from 'react';
+import { CopyButton } from './ui';
 
 function inline(text: string, keyBase: string): ReactNode[] {
   const out: ReactNode[] = [];
@@ -37,7 +38,16 @@ export function Markdown({ text }: { text: string }) {
       i += 1;
       while (i < lines.length && !lines[i].startsWith('```')) code.push(lines[i++]);
       i += 1;
-      blocks.push(<pre key={key++} className="md-code" data-lang={fence[1] || undefined}><code>{code.join('\n')}</code></pre>);
+      const body = code.join('\n');
+      blocks.push(
+        <div key={key++} className="md-code-wrap">
+          <div className="md-code-bar">
+            <span>{fence[1] || 'code'}</span>
+            <CopyButton text={body} />
+          </div>
+          <pre className="md-code" data-lang={fence[1] || undefined}><code>{body}</code></pre>
+        </div>,
+      );
       continue;
     }
     const heading = /^(#{1,4})\s+(.*)$/.exec(line);

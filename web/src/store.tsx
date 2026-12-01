@@ -65,9 +65,20 @@ export function useWorkspace(): WorkspaceValue {
   return value;
 }
 
+const requestOf = (message: ChatMessage) => message.requestId ?? message.metadata?.requestId ?? null;
+
 function mergeMessage(list: ChatMessage[], message: ChatMessage): ChatMessage[] {
   const index = list.findIndex((item) => item.id === message.id);
-  if (index === -1) return [...list, message];
+  if (index === -1) {
+    // The engine announces a tool the moment it starts (a temporary message without its
+    // input), then sends the saved step. The saved step replaces the announcement.
+    if (message.role === 'tool' && !message.metadata?.isTransientToolMessage) {
+      const name = message.metadata?.toolName;
+      const placeholder = list.findIndex((item) => item.metadata?.isTransientToolMessage && item.metadata?.toolName === name && requestOf(item) === requestOf(message));
+      if (placeholder !== -1) return [...list.slice(0, placeholder), ...list.slice(placeholder + 1), message];
+    }
+    return [...list, message];
+  }
   const next = list.slice();
   next[index] = { ...list[index], ...message };
   return next;

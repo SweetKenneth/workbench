@@ -44,6 +44,9 @@ export interface Run {
   mode: Mode;
   agent: Agent;
   model: string | null;
+  /** The model the engine actually ran (display name); missing on runs from before it was recorded */
+  modelName?: string | null;
+  replyStyle?: 'friendly' | 'detailed';
   effort: string | null;
   prompt: string;
   kind: 'user' | 'repair';

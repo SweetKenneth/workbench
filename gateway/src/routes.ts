@@ -15,7 +15,7 @@ import { getJob, listJobs, startJob } from './jobs.js';
 import { branchStatus, diffAgainst, gitOk, isProtectedBranch, pushWorkingBranch, currentBranch } from './git.js';
 import { githubToken, githubUser, isBranchProtected, listRepos, openPullRequest } from './github.js';
 import { assertProjectId, getProject, importRepository, listProjects, projectDir, readMeta, refreshProfile, startWorkingBranch, writeMeta } from './projects.js';
-import { activeRun, EFFORTS, listRuns, startRun, stopRun, type Agent, type RunMode } from './runs.js';
+import { activeRun, EFFORTS, listRuns, replyStyle, startRun, stopRun, type Agent, type RunMode } from './runs.js';
 import { closePreviewProxy, ensurePreviewProxy, previewOrigin, previewProxyPort } from './preview-proxy.js';
 import { createVercelProject, deployFromGit, getDeployment, getVercelProject, githubRepoId, listDeployments, listVercelProjects, vercelToken } from './vercel.js';
 import { databaseInfo, deleteSource, downloadSource, kitSourceDir, planStep, runStep, setTarget, uploadSource, verifyRows } from './database.js';
@@ -137,6 +137,14 @@ route('PUT', '/api/v1/settings/connections/vercel', async ({ req }) => {
   return { connected: true, teamId };
 });
 
+route('GET', '/api/v1/settings/reply-style', () => ({ style: replyStyle() }));
+route('PUT', '/api/v1/settings/reply-style', async ({ req }) => {
+  const body = await readJson(req);
+  if (body.style !== 'friendly' && body.style !== 'detailed') throw new HttpError(400, 'style must be friendly or detailed', 'invalid');
+  writeSetting('reply.style', body.style === 'detailed' ? 'detailed' : null);
+  audit({ action: 'settings.reply_style', outcome: 'ok', detail: { style: body.style } });
+  return { style: replyStyle() };
+});
 route('GET', '/api/v1/settings/sessions', ({ principal }) => listSessions(principal.kind === 'session' ? principal.sessionId : undefined));
 route('POST', '/api/v1/settings/sessions/revoke-all', () => {
   const count = signOutEverywhere();

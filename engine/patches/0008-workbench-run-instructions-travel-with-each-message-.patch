@@ -1,0 +1,254 @@
+From fcaf73e6c9b6775c4aa48f5c322b795015211fb3 Mon Sep 17 00:00:00 2001
+From: Workbench <workbench@localhost>
+Date: Tue, 1 Dec 2026 01:31:20 -0600
+Subject: [PATCH] workbench: run instructions travel with each message,
+ plain-English reply style, report the model that ran
+
+Claude Code reuses a resumed session's original system prompt, so plan/build
+instructions now go with each request instead of the system prompt. Adds the
+owner's reply style (friendly by default, or detailed) and returns the model
+the engine actually ran from POST /act.
+---
+ app/api/chat/[project_id]/act/route.ts | 11 +++++--
+ lib/services/cli/claude.ts             | 12 ++++---
+ lib/services/cli/codex.ts              | 13 +++++---
+ lib/workbench/policy.ts                | 44 ++++++++++++++++++++++++++
+ lib/workbench/version.ts               |  3 +-
+ 5 files changed, 70 insertions(+), 13 deletions(-)
+
+diff --git a/app/api/chat/[project_id]/act/route.ts b/app/api/chat/[project_id]/act/route.ts
+index a331566..5497ae0 100644
+--- a/app/api/chat/[project_id]/act/route.ts
++++ b/app/api/chat/[project_id]/act/route.ts
+@@ -35,7 +35,7 @@ import {
+   markUserRequestAsProcessing,
+ } from '@/lib/services/user-requests';
+ import { getProjectKnowledge } from '@/lib/services/project-knowledge';
+-import { isImportedRepo, normalizeRunMode } from '@/lib/workbench/policy';
++import { isImportedRepo, normalizeReplyStyle, normalizeRunMode } from '@/lib/workbench/policy';
+ 
+ interface RouteContext {
+   params: Promise<{ project_id: string }>;
+@@ -306,6 +306,8 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
+       return NextResponse.json({ success: false, error: 'mode must be "plan" or "build"' }, { status: 400 });
+     }
+ 
++    const replyStyle = normalizeReplyStyle((body as Record<string, unknown>).replyStyle);
++
+     const thinkingMode =
+       body.thinkingMode === true ||
+       legacyBody['thinking_mode'] === true ||
+@@ -505,14 +507,14 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
+           selectedModel,
+           sessionId,
+           requestId,
+-          { reasoningEffort, checkpointSummary: storedInstruction, mode: runMode },
++          { reasoningEffort, checkpointSummary: storedInstruction, mode: runMode, replyStyle },
+         ).catch((error) => {
+           console.error('[API] Failed to execute AI:', error);
+         });
+       } else {
+         const run =
+           cliPreference === 'codex'
+-            ? applyCodexChanges(project_id, projectPath, agentInstruction, selectedModel, sessionId, requestId, reasoningEffort, { mode: runMode })
++            ? applyCodexChanges(project_id, projectPath, agentInstruction, selectedModel, sessionId, requestId, reasoningEffort, { mode: runMode, replyStyle })
+             : (cliPreference === 'gemini' ? applyGeminiChanges : applyOpenCodeChanges)(
+                 project_id,
+                 projectPath,
+@@ -534,6 +536,9 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
+       message: 'AI execution started',
+       requestId,
+       mode: runMode,
++      // Workbench: the model that actually runs, so replies can be labelled with it
++      model: selectedModel,
++      modelName: getModelDisplayName(cliPreference, selectedModel),
+       userMessageId: userMessage.id,
+       conversationId: conversationId ?? null,
+     });
+diff --git a/lib/services/cli/claude.ts b/lib/services/cli/claude.ts
+index 3186098..7c43e43 100644
+--- a/lib/services/cli/claude.ts
++++ b/lib/services/cli/claude.ts
+@@ -23,13 +23,13 @@ import {
+ import { activeRunRegistry } from './run-registry';
+ import { createAutoCheckpoint } from '@/lib/services/checkpoints';
+ import {
+-  BUILD_MODE_INSTRUCTIONS,
+   IMPORTED_REPO_INSTRUCTIONS,
+-  PLAN_MODE_INSTRUCTIONS,
+   evaluateToolUse,
+   isImportedRepo,
+   maxTurnsFor,
++  runInstructionsBlock,
+   scrubAgentEnv,
++  type ReplyStyle,
+   type RunMode,
+ } from '@/lib/workbench/policy';
+ import { capturePlanBaseline, verifyPlanLeftTreeClean } from '@/lib/workbench/plan-guard';
+@@ -585,6 +585,8 @@ export interface ClaudeExecutionOptions {
+   checkpointSummary?: string;
+   /** Workbench: 'plan' never writes, 'build' edits inside the project only */
+   mode?: RunMode;
++  /** Workbench: how the agent writes its replies (plain-English by default) */
++  replyStyle?: ReplyStyle;
+ }
+ 
+ export async function executeClaude(
+@@ -799,7 +801,9 @@ export async function executeClaude(
+       abortController,
+       env: claudeEnv,
+       ...(configuredEffort ? { effort: configuredEffort, thinking: { type: 'adaptive' } } : {}),
+-      systemPrompt: `${baseSystemPrompt}\n\n${runMode === 'plan' ? PLAN_MODE_INSTRUCTIONS : BUILD_MODE_INSTRUCTIONS}`,
++      // Workbench: mode and reply style travel with each message (see runInstructionsBlock); a
++      // resumed session keeps the system prompt it started with.
++      systemPrompt: baseSystemPrompt,
+       // Capture SDK stderr so we can surface real errors instead of just exit code
+       stderr: (data: string) => {
+         const line = String(data).trimEnd();
+@@ -813,7 +817,7 @@ export async function executeClaude(
+     };
+ 
+     const response = query({
+-      prompt: instruction,
++      prompt: `${instruction}\n\n${runInstructionsBlock(runMode, executionOptions?.replyStyle)}`,
+       options: sdkOptions,
+     });
+ 
+diff --git a/lib/services/cli/codex.ts b/lib/services/cli/codex.ts
+index 34f538c..d8ea4fc 100644
+--- a/lib/services/cli/codex.ts
++++ b/lib/services/cli/codex.ts
+@@ -24,11 +24,11 @@ import { serializeMessage, createRealtimeMessage } from '@/lib/serializers/chat'
+ import { activeRunRegistry } from './run-registry';
+ import { createAutoCheckpoint } from '@/lib/services/checkpoints';
+ import {
+-  BUILD_MODE_INSTRUCTIONS,
+   IMPORTED_REPO_INSTRUCTIONS,
+-  PLAN_MODE_INSTRUCTIONS,
+   isImportedRepo,
++  modeInstructions,
+   scrubAgentEnv,
++  type ReplyStyle,
+   type RunMode,
+ } from '@/lib/workbench/policy';
+ import { capturePlanBaseline, verifyPlanLeftTreeClean } from '@/lib/workbench/plan-guard';
+@@ -524,9 +524,10 @@ export function buildCodexArgs(
+   reasoningEffort?: ReasoningEffort,
+   mode: RunMode = 'build',
+   importedRepo: boolean = false,
++  replyStyle: ReplyStyle = 'friendly',
+ ): string[] {
+   const sandbox = codexSandboxFor(mode);
+-  const instructions = `${importedRepo ? IMPORTED_REPO_INSTRUCTIONS : AUTO_INSTRUCTIONS}\n\n${mode === 'plan' ? PLAN_MODE_INSTRUCTIONS : BUILD_MODE_INSTRUCTIONS}`;
++  const instructions = `${importedRepo ? IMPORTED_REPO_INSTRUCTIONS : AUTO_INSTRUCTIONS}\n\n${modeInstructions(mode, replyStyle)}`;
+   // Workbench: only settings Codex 0.172 recognises. The upstream list also passed
+   // include_apply_patch_tool, include_plan_tool, tools.web_search_request,
+   // use_experimental_streamable_shell_tool, max_turns and max_thinking_tokens, which the
+@@ -569,6 +570,7 @@ async function executeCodex(
+   isInitialPrompt: boolean = false,
+   reasoningEffort?: ReasoningEffort,
+   mode: RunMode = 'build',
++  replyStyle: ReplyStyle = 'friendly',
+ ): Promise<void> {
+   const normalizedModel = normalizeCodexModelId(model);
+   const modelDisplayName = getCodexModelDisplayName(normalizedModel);
+@@ -618,7 +620,7 @@ async function executeCodex(
+   if (mode === 'plan') {
+     capturePlanBaseline(repoPath, requestId);
+   }
+-  const codexArgs = buildCodexArgs(repoPath, promptWithContext, normalizedModel, reasoningEffort, mode, importedRepo);
++  const codexArgs = buildCodexArgs(repoPath, promptWithContext, normalizedModel, reasoningEffort, mode, importedRepo, replyStyle);
+ 
+   console.log('[CodexService] Spawning Codex CLI', {
+     projectId,
+@@ -1135,7 +1137,7 @@ export async function applyChanges(
+   _sessionId?: string,
+   requestId?: string,
+   reasoningEffort?: ReasoningEffort,
+-  options?: { mode?: RunMode },
++  options?: { mode?: RunMode; replyStyle?: ReplyStyle },
+ ): Promise<void> {
+   await executeCodex(
+     projectId,
+@@ -1146,5 +1148,6 @@ export async function applyChanges(
+     false,
+     reasoningEffort,
+     options?.mode === 'plan' ? 'plan' : 'build',
++    options?.replyStyle ?? 'friendly',
+   );
+ }
+diff --git a/lib/workbench/policy.ts b/lib/workbench/policy.ts
+index 3aae4a4..f6faf5a 100644
+--- a/lib/workbench/policy.ts
++++ b/lib/workbench/policy.ts
+@@ -119,6 +119,50 @@ export const PLAN_MODE_INSTRUCTIONS = `PLAN MODE. You must not modify any file,
+ 
+ export const BUILD_MODE_INSTRUCTIONS = `BUILD MODE. Implement the request, then run the project's own relevant checks (type check, lint or tests) if they exist and fix what you broke, with at most two repair attempts. Finish with a short summary of what changed and anything left undone.`;
+ 
++/* ------------------------------------------------------------------ reply style */
++
++/** 'friendly' (the default) answers in plain words for a phone; 'detailed' keeps the full technical write-up */
++export type ReplyStyle = 'friendly' | 'detailed';
++
++export function normalizeReplyStyle(value: unknown): ReplyStyle {
++  return value === 'detailed' ? 'detailed' : 'friendly';
++}
++
++export const FRIENDLY_PLAN_MODE_INSTRUCTIONS = `PLAN MODE. You must not modify any file, install anything, or run commands that change state.
++If the owner is only asking a question (how something works, what something is, or for more detail on an earlier answer), answer it plainly and skip the plan. Otherwise:
++1. In one or two plain sentences, say what you understood the owner wants.
++2. Read the relevant code.
++3. In plain words, say what you would change and what the owner will notice afterwards. Name a file only when it helps.
++4. Flag anything that needs the owner's decision, and real risks only.
++5. End with a numbered, actionable implementation plan under the heading "Implementation plan". One line per step, naming the files each step touches so the build can follow it.`;
++
++export const REPLY_STYLE_INSTRUCTIONS = `HOW TO REPLY. The owner usually reads your replies on a phone and wants the outcome, not a transcript.
++- Open with one or two plain sentences: what you did or found, and what it means for the app. No preamble.
++- Keep the rest short. Describe changes by what the app now does or what the owner will see, not by code.
++- Leave out routine technical detail (commands you ran, files you read, type names, stack traces) unless something went wrong or the owner asks for it.
++- If something needs the owner's decision or action, say so plainly near the top.
++- When you left out technical depth that is worth knowing, end with one short offer such as "Want the technical details?" Only when there is real depth left out, not on every reply.
++- A few emojis are welcome to mark status, such as ✅ done, ⚠️ needs attention, 🔧 fixed. Don't decorate every line.`;
++
++/**
++ * The run-mode instructions as a block sent with each request. Claude Code keeps the system
++ * prompt a session started with and reuses it when the session is resumed, so instructions
++ * that change from run to run (plan or build, reply style) have to travel with the message.
++ */
++export function runInstructionsBlock(mode: RunMode, style: ReplyStyle = 'friendly'): string {
++  return `<workbench-run-instructions>
++These instructions apply to this request and replace any run-mode or reply-style instructions given earlier in this conversation.
++
++${modeInstructions(mode, style)}
++</workbench-run-instructions>`;
++}
++
++/** The run-mode instructions an agent gets, in the owner's chosen reply style */
++export function modeInstructions(mode: RunMode, style: ReplyStyle = 'friendly'): string {
++  if (style === 'detailed') return mode === 'plan' ? PLAN_MODE_INSTRUCTIONS : BUILD_MODE_INSTRUCTIONS;
++  return `${mode === 'plan' ? FRIENDLY_PLAN_MODE_INSTRUCTIONS : BUILD_MODE_INSTRUCTIONS}\n\n${REPLY_STYLE_INSTRUCTIONS}`;
++}
++
+ /* -------------------------------------------------------------------- tool policy */
+ 
+ export type PolicyDecision = { allow: true } | { allow: false; reason: string };
+diff --git a/lib/workbench/version.ts b/lib/workbench/version.ts
+index 44b1b76..505003c 100644
+--- a/lib/workbench/version.ts
++++ b/lib/workbench/version.ts
+@@ -1,5 +1,5 @@
+ /** Workbench patch level. The gateway requires this exact value. */
+-export const WORKBENCH_PATCH_LEVEL = 'workbench-1';
++export const WORKBENCH_PATCH_LEVEL = 'workbench-2';
+ 
+ export const WORKBENCH_SAFEGUARDS = [
+   'run-modes:plan-readonly,build',
+@@ -10,4 +10,5 @@ export const WORKBENCH_SAFEGUARDS = [
+   'git:no-force-push',
+   'preview:loopback',
+   'models:detected',
++  'run-instructions:per-message',
+ ] as const;
+-- 
+2.43.0
+

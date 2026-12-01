@@ -6,6 +6,28 @@ import { timeAgo } from './ui';
 import { FileTree } from './FileTree';
 import { History } from './History';
 
+const THUMBS = [
+  ['#22c7f5', '#4c6bff', '#9b4dff'],
+  ['#9b4dff', '#ee45c6', '#ff8a3c'],
+  ['#4c6bff', '#9b4dff', '#ee45c6'],
+  ['#ff8a3c', '#ee45c6', '#9b4dff'],
+  ['#22c7f5', '#3fd99a', '#4c6bff'],
+  ['#ee45c6', '#9b4dff', '#22c7f5'],
+];
+
+/** A neon tile for a project: the same name always gets the same colours */
+export function ProjectThumb({ name, size = 40 }: { name: string; size?: number }) {
+  let hash = 0;
+  for (const char of name) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
+  const [a, b, c] = THUMBS[hash % THUMBS.length];
+  const angle = 100 + (hash % 120);
+  return (
+    <span className="project-thumb" style={{ width: size, height: size, background: `linear-gradient(${angle}deg, ${a}, ${b} 55%, ${c})` }} aria-hidden="true">
+      <span>{name.replace(/[^a-z0-9]/gi, '').slice(0, 2).toUpperCase() || '?'}</span>
+    </span>
+  );
+}
+
 export function ProjectList({ onOpened, compact }: { onOpened?: () => void; compact?: boolean }) {
   const { projects, projectId, selectProject } = useWorkspace();
   const [query, setQuery] = useState('');
@@ -33,11 +55,15 @@ export function ProjectList({ onOpened, compact }: { onOpened?: () => void; comp
                 onOpened?.();
               }}
             >
-              <span className="project-name">{project.name}</span>
-              <span className="project-meta">
-                {project.repo ? project.repo.fullName : 'Local project'}
-                {!compact && project.lastActiveAt ? `, ${timeAgo(project.lastActiveAt)}` : ''}
+              {!compact && <ProjectThumb name={project.name} size={42} />}
+              <span className="project-text">
+                <span className="project-name">{project.name}</span>
+                <span className="project-meta">
+                  {project.repo ? project.repo.fullName : 'Local project'}
+                  {!compact && project.lastActiveAt ? `, ${timeAgo(project.lastActiveAt)}` : ''}
+                </span>
               </span>
+              {project.id === projectId && !compact && <span className="status-chip ok">Open</span>}
             </button>
           </li>
         ))}

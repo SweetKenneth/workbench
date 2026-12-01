@@ -4,7 +4,7 @@ import { useWorkspace } from '../store';
 import { Icon } from '../icons';
 import type { Agent, Mode } from '../types';
 
-const EFFORT_LABEL: Record<string, string> = { none: 'None', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max', ultra: 'Ultra' };
+export const EFFORT_LABEL: Record<string, string> = { none: 'None', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max', ultra: 'Ultra' };
 
 interface Attachment {
   name: string;
@@ -18,7 +18,7 @@ function historyKey(projectId: string) {
 }
 
 export function Composer({ mobile, prefill, onSent }: { mobile?: boolean; prefill: { text: string; mode: Mode; nonce: number } | null; onSent: () => void }) {
-  const { project, projectId, models, run, stopRun, selection, setSelection, notify, refreshProject, git } = useWorkspace();
+  const { project, projectId, models, run, runs, selection, setSelection, notify, refreshProject, git } = useWorkspace();
   const [text, setText] = useState('');
   const [mode, setMode] = useState<Mode>(() => (localStorage.getItem('wb.mode') as Mode) || 'plan');
   const [agent, setAgent] = useState<Agent>('claude');
@@ -27,6 +27,7 @@ export function Composer({ mobile, prefill, onSent }: { mobile?: boolean; prefil
   const [images, setImages] = useState<Attachment[]>([]);
   const [busy, setBusy] = useState(false);
   const [historyIndex, setHistoryIndex] = useState(-1);
+  const [picker, setPicker] = useState(false);
   const area = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
 
@@ -42,7 +43,13 @@ export function Composer({ mobile, prefill, onSent }: { mobile?: boolean; prefil
     setText(prefill.text);
     setMode(prefill.mode);
     area.current?.focus();
-  }, [prefill]);
+    requestAnimationFrame(() => {
+      const el = area.current;
+      if (!el || !mobile) return;
+      el.style.height = 'auto';
+      el.style.height = `${el.scrollHeight}px`;
+    });
+  }, [prefill]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const agentModels = models[agent];
   const modelList = agentModels?.models ?? [];
@@ -75,6 +82,7 @@ export function Composer({ mobile, prefill, onSent }: { mobile?: boolean; prefil
       const history = JSON.parse(localStorage.getItem(historyKey(projectId)) ?? '[]') as string[];
       localStorage.setItem(historyKey(projectId), JSON.stringify([text.trim(), ...history.filter((item) => item !== text.trim())].slice(0, 30)));
       setText('');
+      if (area.current) area.current.style.height = '';
       setImages([]);
       setSelection(null);
       setHistoryIndex(-1);
@@ -124,6 +132,56 @@ export function Composer({ mobile, prefill, onSent }: { mobile?: boolean; prefil
 
   if (!project) return null;
 
+  const pickers = (
+    <>
+      <select
+        className="select"
+        value={agent}
+        aria-label="Agent"
+        onChange={(e) => {
+          const next = e.target.value as Agent;
+          setAgent(next);
+          setModel('');
+          setEffort('');
+          persist({ agent: next, model: null, effort: null });
+        }}
+      >
+        <option value="claude">{mobile ? 'Claude' : 'Claude Code'}</option>
+        <option value="codex">Codex</option>
+      </select>
+      <select
+        className="select"
+        value={model}
+        aria-label="Model"
+        title={agentModels?.error ?? (agentModels ? `Detected with ${agentModels.source}` : 'Detecting models')}
+        onChange={(e) => {
+          setModel(e.target.value);
+          setEffort('');
+          persist({ model: e.target.value || null, effort: null });
+        }}
+      >
+        <option value="">{mobile ? 'Account default model' : 'Account default'}</option>
+        {modelList.map((item) => (
+          <option key={item.id} value={item.id}>{item.name}</option>
+        ))}
+      </select>
+      {efforts.length > 0 && (
+        <select
+          className="select"
+          value={effort}
+          aria-label="Reasoning effort"
+          onChange={(e) => {
+            setEffort(e.target.value);
+            persist({ effort: e.target.value || null });
+          }}
+        >
+          <option value="">Default effort</option>
+          {efforts.map((level) => <option key={level} value={level}>{EFFORT_LABEL[level] ?? level}</option>)}
+        </select>
+      )}
+    </>
+  );
+
   return (
     <div className={`composer ${mode}`}>
       {(selection || images.length > 0) && (
@@ -148,14 +206,26 @@ export function Composer({ mobile, prefill, onSent }: { mobile?: boolean; prefil
         onChange={(e) => {
           setText(e.target.value);
           setHistoryIndex(-1);
+          if (mobile) {
+            e.target.style.height = 'auto';
+            e.target.style.height = `${e.target.scrollHeight}px`;
+          }
         }}
         onKeyDown={onKeyDown}
-        rows={mobile ? 2 : 3}
-        placeholder={mode === 'plan' ? 'Describe what you want. The agent will read the code and propose a plan.' : 'Describe the change to build on the working branch.'}
+        rows={mobile ? 1 : 3}
+        placeholder={mobile
+          ? mode === 'plan' ? 'Ask a question or describe a change…' : 'Describe what to build…'
+          : mode === 'plan' ? 'Describe what you want. The agent will read the code and propose a plan.' : 'Describe the change to build on the working branch.'}
         aria-label="Prompt"
         enterKeyHint="enter"
       />
       {blockedReason && <p className="composer-warning">{blockedReason}</p>}
+      {picker && (
+        <div className="model-sheet">
+          <div className="model-sheet-grid">{pickers}</div>
+          <p className="muted small">Saved for this project. Each reply is labelled with the model that wrote it.</p>
+        </div>
+      )}
       <div className="composer-bar">
         <div className="mode-switch" role="radiogroup" aria-label="Mode">
           {(['plan', 'build'] as Mode[]).map((value) => (
@@ -173,60 +243,19 @@ export function Composer({ mobile, prefill, onSent }: { mobile?: boolean; prefil
             </button>
           ))}
         </div>
-        <select
-          className="select"
-          value={agent}
-          aria-label="Agent"
-          onChange={(e) => {
-            const next = e.target.value as Agent;
-            setAgent(next);
-            setModel('');
-            setEffort('');
-            persist({ agent: next, model: null, effort: null });
-          }}
-        >
-          <option value="claude">{mobile ? 'Claude' : 'Claude Code'}</option>
-          <option value="codex">Codex</option>
-        </select>
-        <select
-          className="select"
-          value={model}
-          aria-label="Model"
-          title={agentModels?.error ?? (agentModels ? `Detected with ${agentModels.source}` : 'Detecting models')}
-          onChange={(e) => {
-            setModel(e.target.value);
-            setEffort('');
-            persist({ model: e.target.value || null, effort: null });
-          }}
-        >
-          <option value="">{agent === 'claude' ? 'Account default' : 'Account default'}</option>
-          {modelList.map((item) => (
-            <option key={item.id} value={item.id}>{item.name}</option>
-          ))}
-        </select>
-        {efforts.length > 0 && (
-          <select
-            className="select"
-            value={effort}
-            aria-label="Reasoning effort"
-            onChange={(e) => {
-              setEffort(e.target.value);
-              persist({ effort: e.target.value || null });
-            }}
-          >
-            <option value="">{mobile ? 'Effort' : 'Default effort'}</option>
-            {efforts.map((level) => <option key={level} value={level}>{EFFORT_LABEL[level] ?? level}</option>)}
-          </select>
+        {(
+          <button className={`model-chip-btn${picker ? ' on' : ''}`} onClick={() => setPicker(!picker)} aria-expanded={picker} aria-label="Agent, model and effort">
+            <Icon name="tune" size={15} />
+            <span>{agent === 'claude' ? 'Claude' : 'Codex'}, {current?.name ?? (model || runs.find((item) => item.agent === agent && !item.model && item.modelName)?.modelName || 'default model')}{effort ? `, ${EFFORT_LABEL[effort] ?? effort}` : ''}</span>
+          </button>
         )}
         <span className="bar-spacer" />
         <input ref={fileInput} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden onChange={(e) => { void addImages(e.target.files); e.target.value = ''; }} />
         <button className="icon-btn" onClick={() => fileInput.current?.click()} aria-label="Attach images" title="Attach images"><Icon name="image" /></button>
-        {run ? (
-          <button className="btn stop" onClick={stopRun}><Icon name="stop" size={14} /> Stop</button>
-        ) : (
-          <button className={`btn send ${mode}`} onClick={() => void send()} disabled={!text.trim() || busy || Boolean(blockedReason)} title={mobile ? undefined : 'Send (Cmd+Enter)'}>
-            {busy ? 'Sending…' : mode === 'plan' ? 'Plan' : 'Build'}
-            <Icon name="send" size={15} />
+        {(
+          <button className={`btn send ${mode}${mobile ? ' round' : ''}`} onClick={() => void send()} disabled={!text.trim() || busy || Boolean(blockedReason) || Boolean(run)} title={run ? 'The agent is working. Stop it from the bar at the top.' : mobile ? undefined : 'Send (Cmd+Enter)'} aria-label={mode === 'plan' ? 'Send as Plan' : 'Send as Build'}>
+            {!mobile && (busy ? 'Sending…' : mode === 'plan' ? 'Plan' : 'Build')}
+            <Icon name="send" size={mobile ? 18 : 15} />
           </button>
         )}
       </div>

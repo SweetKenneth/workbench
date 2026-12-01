@@ -27,7 +27,7 @@ export function SettingsDialog({ onClose, onSignedOut }: { onClose: () => void; 
   );
 }
 
-function Agents() {
+export function Agents() {
   const { status, refreshStatus, models, refreshModels, notify } = useWorkspace();
   const [signIn, setSignIn] = useState<Record<string, any>>({});
   const [code, setCode] = useState('');
@@ -54,6 +54,7 @@ function Agents() {
 
   return (
     <div className="settings-list">
+      <ReplyStyleCard />
       <p className="muted small">Agents sign in on the dev machine with their own official login. Your subscription is used; no API keys are stored here.</p>
       {(['claude', 'codex'] as const).map((agent) => {
         const auth = agents[agent] ?? {};
@@ -94,7 +95,42 @@ function Agents() {
   );
 }
 
-function Connections() {
+export function ReplyStyleCard() {
+  const { notify } = useWorkspace();
+  const [style, setStyle] = useState<'friendly' | 'detailed' | null>(null);
+  useEffect(() => {
+    get('/api/v1/settings/reply-style').then((result) => setStyle(result.style)).catch(() => setStyle('friendly'));
+  }, []);
+  async function choose(next: 'friendly' | 'detailed') {
+    const before = style;
+    setStyle(next);
+    try {
+      await put('/api/v1/settings/reply-style', { style: next });
+      notify(next === 'friendly' ? 'Replies will lead with a plain summary' : 'Replies will include the full technical detail', 'success');
+    } catch (error) {
+      setStyle(before);
+      notify((error as Error).message, 'error');
+    }
+  }
+  return (
+    <section className="setting-card">
+      <div className="setting-head">
+        <strong>How replies read</strong>
+      </div>
+      <div className="segmented small" role="radiogroup" aria-label="Reply style">
+        <button role="radio" aria-checked={style === 'friendly'} className={style === 'friendly' ? 'on' : ''} disabled={!style} onClick={() => void choose('friendly')}>💬 Plain English</button>
+        <button role="radio" aria-checked={style === 'detailed'} className={style === 'detailed' ? 'on' : ''} disabled={!style} onClick={() => void choose('detailed')}>🧰 Full detail</button>
+      </div>
+      <p className="muted small">
+        {style === 'detailed'
+          ? 'The agents explain everything: files, commands and the technical reasoning. Applies to the next run.'
+          : 'The agents lead with a short summary of what changed, skip the routine technical detail, and offer more when there is more worth knowing. Applies to the next run.'}
+      </p>
+    </section>
+  );
+}
+
+export function Connections() {
   const { status, refreshStatus, notify } = useWorkspace();
   const [github, setGithub] = useState('');
   const [vercel, setVercel] = useState('');
@@ -139,7 +175,7 @@ function Connections() {
   );
 }
 
-function ProjectSettings() {
+export function ProjectSettings() {
   const { project, projectId, refreshProject, notify } = useWorkspace();
   if (!project) return <p className="muted">Open a project first.</p>;
   return (
@@ -172,7 +208,7 @@ function ProjectSettings() {
   );
 }
 
-function Security({ onSignedOut }: { onSignedOut: () => void }) {
+export function Security({ onSignedOut }: { onSignedOut: () => void }) {
   const [sessions, setSessions] = useState<any[]>([]);
   const [audit, setAudit] = useState<any>(null);
   const { projectId } = useWorkspace();

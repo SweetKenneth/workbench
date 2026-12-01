@@ -15,7 +15,7 @@ They expect a test stack: a scripted model, the engine pointed at it, and the ga
 
 ```bash
 # 1. Scripted model and a test git host
-node scripts/test/fake-model.mjs 4599 &
+node scripts/test/fake-model.mjs 4599 &    # GET /__system lists the instructions the agent was sent
 mkdir -p /tmp/wbtest/remotes/kenneth
 #    create a small app repository and push it to /tmp/wbtest/remotes/kenneth/demo-app.git (bare)
 

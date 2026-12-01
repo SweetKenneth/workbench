@@ -1,11 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { post } from '../api';
 import { useWorkspace } from '../store';
 import { Icon } from '../icons';
-import type { ChatMessage, Run } from '../types';
+import type { Agent, AgentModels, ChatMessage, Run } from '../types';
 import { Markdown } from './Markdown';
-import { Composer } from './Composer';
-import { Empty, timeAgo } from './ui';
+import { Composer, EFFORT_LABEL } from './Composer';
+import { CopyButton, Empty, timeAgo } from './ui';
+import { Avatar, Mascot } from './Brand';
+import { activity, EMOTE, isStep, kindOf, phasesFor, workSentence } from './activity';
 import type { OutputTab } from './Output';
+
+const AGENT_NAME: Record<string, string> = { claude: 'Claude Code', codex: 'Codex' };
 
 function toolLabel(message: ChatMessage, projectId: string | null): { verb: string; target: string } {
   const meta = message.metadata ?? {};
@@ -23,60 +28,116 @@ function toolLabel(message: ChatMessage, projectId: string | null): { verb: stri
   return { verb, target: target.length > 140 ? `${target.slice(0, 140)}…` : target };
 }
 
-function Steps({ steps, projectId }: { steps: ChatMessage[]; projectId: string | null }) {
+const OFFERS_DETAIL = /(want|like) (me to (go|get) into |to (see|hear|get) |)(the |more |any )?(technical |full |more )?detail/i;
+const LONG_REPLY = 1800;
+
+/** One exchange: the owner's message, then everything the agent did and said until the next message */
+interface Turn {
+  id: string;
+  user: ChatMessage | null;
+  requestId: string | null;
+  /** Tool steps and the agent's in-between notes, oldest first */
+  work: ChatMessage[];
+  /** The agent's last message in the turn: its answer */
+  reply: ChatMessage | null;
+  notes: ChatMessage[];
+}
+
+function buildTurns(messages: ChatMessage[]): Turn[] {
+  const turns: Turn[] = [];
+  let current: Turn | null = null;
+  for (const message of messages) {
+    if (message.role === 'user') {
+      current = { id: message.id, user: message, requestId: message.requestId ?? null, work: [], reply: null, notes: [] };
+      turns.push(current);
+      continue;
+    }
+    if (!current) {
+      current = { id: `lead-${message.id}`, user: null, requestId: message.requestId ?? null, work: [], reply: null, notes: [] };
+      turns.push(current);
+    }
+    if (isStep(message)) current.work.push(message);
+    else if (message.messageType === 'error' || message.role === 'system') {
+      if (message.content?.trim()) current.notes.push(message);
+    } else if (message.content?.trim()) {
+      current.work.push(message);
+      current.reply = message;
+    }
+  }
+  // The agent's last message is its answer; everything before it, in order, is the work
+  for (const turn of turns) if (turn.reply) turn.work = turn.work.filter((item) => item !== turn.reply);
+  return turns;
+}
+
+function cleanPrompt(content: string): string {
+  return content.split('\n\nAttached image file(s)')[0].split('\n\nSelected element in the live preview')[0];
+}
+
+function modelLabel(run: Run | undefined, models: Record<Agent, AgentModels | null>): string | null {
+  if (!run) return null;
+  if (run.modelName) return run.modelName;
+  if (run.model) return models[run.agent]?.models.find((item) => item.id === run.model)?.name ?? run.model;
+  return 'Account default model';
+}
+
+function Work({ items, projectId, live }: { items: ChatMessage[]; projectId: string | null; live: boolean }) {
   const [open, setOpen] = useState(false);
-  const shown = open ? steps : steps.slice(-4);
+  const steps = items.filter(isStep);
+  if (items.length === 0) return live ? <p className="work-now"><Typing /></p> : null;
+  const sentence = steps.length ? workSentence(steps) : `left ${items.length} earlier note${items.length === 1 ? '' : 's'}`;
+  const label = live ? `So far: ${sentence}` : `${sentence.charAt(0).toUpperCase()}${sentence.slice(1)}`;
   return (
-    <div className="steps">
-      {steps.length > 4 && (
-        <button className="steps-more" onClick={() => setOpen(!open)}>{open ? 'Show fewer steps' : `Show all ${steps.length} steps`}</button>
-      )}
-      <ol>
-        {shown.map((step) => {
-          const { verb, target } = toolLabel(step, projectId);
-          const isError = Boolean(step.metadata?.is_error || step.metadata?.isError);
-          return (
-            <li key={step.id} className={isError ? 'err' : ''}>
-              <span className="step-verb">{verb}</span>
-              {target && <span className="step-target">{target}</span>}
-            </li>
-          );
-        })}
-      </ol>
+    <div className={`work${open ? ' open' : ''}${live ? ' live' : ''}`}>
+      <button className="work-toggle" onClick={() => setOpen(!open)} aria-expanded={open}>
+        <span aria-hidden="true">{live ? <Typing /> : '🔧'}</span>
+        <span>{open ? 'Hide the details' : label}</span>
+        <Icon name="chevron" size={13} className="work-chev" />
+      </button>
+      {open && <WorkList items={items} projectId={projectId} />}
     </div>
   );
 }
 
-type Item = { kind: 'message'; message: ChatMessage } | { kind: 'steps'; id: string; steps: ChatMessage[] };
-
-function groupMessages(messages: ChatMessage[]): Item[] {
-  const items: Item[] = [];
-  let request: string | null = null;
-  for (const raw of messages) {
-    // Agent replies are stored without the request id; they belong to the prompt before them
-    if (raw.role === 'user' && raw.requestId) request = raw.requestId;
-    const message = raw.requestId || !request ? raw : { ...raw, requestId: request };
-    const isStep = message.role === 'tool' || message.messageType === 'tool_use' || message.messageType === 'tool_result';
-    if (isStep) {
-      const last = items[items.length - 1];
-      if (last?.kind === 'steps') last.steps.push(message);
-      else items.push({ kind: 'steps', id: `steps-${message.id}`, steps: [message] });
-    } else if (message.content?.trim()) {
-      items.push({ kind: 'message', message });
-    }
-  }
-  return items;
+function WorkList({ items, projectId }: { items: ChatMessage[]; projectId: string | null }) {
+  return (
+    <ol className="work-list">
+      {items.map((item) => {
+        if (!isStep(item)) {
+          return <li key={item.id} className="work-note"><Markdown text={item.content} /></li>;
+        }
+        const { verb, target } = toolLabel(item, projectId);
+        const isError = Boolean(item.metadata?.is_error || item.metadata?.isError);
+        return (
+          <li key={item.id} className={isError ? 'err' : ''}>
+            <span className="step-verb">{verb}</span>
+            {target && <span className="step-target">{target}</span>}
+          </li>
+        );
+      })}
+    </ol>
+  );
 }
 
-function extractPlan(message: ChatMessage): boolean {
-  return /implementation plan/i.test(message.content);
+function Reply({ text, clamp }: { text: string; clamp: boolean }) {
+  const [full, setFull] = useState(false);
+  const long = clamp && text.length > LONG_REPLY;
+  return (
+    <>
+      <div className={long && !full ? 'reply-clamp' : undefined}><Markdown text={text} /></div>
+      {long && <button className="show-more" onClick={() => setFull(!full)}>{full ? 'Show less' : 'Show the whole reply'}</button>}
+    </>
+  );
+}
+
+function Typing() {
+  return <span className="typing" aria-label="Working"><i /><i /><i /></span>;
 }
 
 export function Chat({ mobile, onToggleSidebar, onShowTab, prefill: incoming }: { mobile?: boolean; onToggleSidebar?: () => void; onShowTab: (tab: OutputTab) => void; prefill?: { text: string; mode: 'plan' | 'build'; nonce: number } | null }) {
-  const { project, messages, run, runs, runStatusText, git, connected, hasMoreMessages, loadOlderMessages, stopRun, diagnostics } = useWorkspace();
+  const { project, messages, run, runs, runStatusText, git, connected, hasMoreMessages, loadOlderMessages, stopRun, diagnostics, models, notify } = useWorkspace();
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
-  const items = useMemo(() => groupMessages(messages), [messages]);
+  const turns = useMemo(() => buildTurns(messages), [messages]);
   const [prefill, setPrefill] = useState<{ text: string; mode: 'plan' | 'build'; nonce: number } | null>(null);
   useEffect(() => { if (incoming) setPrefill(incoming); }, [incoming]);
   const runsById = useMemo(() => new Map(runs.map((item) => [item.id, item])), [runs]);
@@ -84,45 +145,78 @@ export function Chat({ mobile, onToggleSidebar, onShowTab, prefill: incoming }: 
   useEffect(() => {
     const el = scroller.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
-  }, [items, run]);
+  }, [turns, run]);
+
+  // Keep the newest message in view when the keyboard or the composer changes the space
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      if (stick.current) el.scrollTop = el.scrollHeight;
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [project?.id]);
+
+  async function quickSend(prompt: string, mode: 'plan' | 'build' = 'plan') {
+    if (!project || run) return;
+    stick.current = true;
+    try {
+      await post(`/api/v1/projects/${project.id}/runs`, { prompt, mode });
+    } catch (error) {
+      notify((error as Error).message, 'error');
+    }
+  }
 
   if (!project) {
     return (
       <div className="chat">
-        <Empty icon="project" title="Pick a project">Choose a project on the left, or import one of your GitHub repositories.</Empty>
+        <Empty icon="project" title="Pick a project">Choose a project, or import one of your GitHub repositories.</Empty>
       </div>
     );
   }
 
-  const lastAssistant = [...items].reverse().find((item) => item.kind === 'message' && item.message.role === 'assistant');
-  const lastPlan = lastAssistant?.kind === 'message' && lastAssistant.message.requestId && runsById.get(lastAssistant.message.requestId)?.mode === 'plan' ? lastAssistant.message : null;
+  const lastTurn = turns[turns.length - 1];
+  const liveTurn = run && lastTurn?.requestId === run.id ? lastTurn : null;
+  const liveSteps = liveTurn ? liveTurn.work.filter(isStep) : [];
+  const lastStep = liveSteps[liveSteps.length - 1];
+  const nowText = lastStep ? activity(lastStep) : runStatusText ? `💭 ${runStatusText}` : '💭 Getting started';
+  const phases = run ? phasesFor(run, liveSteps, Boolean(liveTurn?.reply) || (liveTurn?.work.length ?? 0) > liveSteps.length) : [];
+  const offersDetail = !run && lastTurn?.reply ? OFFERS_DETAIL.test(lastTurn.reply.content.slice(-400)) : false;
+  const lastRun = lastTurn?.requestId ? runsById.get(lastTurn.requestId) : undefined;
+  const planTurnId = !run && lastTurn?.reply && lastRun?.mode === 'plan' && /implementation plan/i.test(lastTurn.reply.content) ? lastTurn.id : null;
 
   return (
     <div className="chat">
       <header className="chat-head">
         {onToggleSidebar && <button className="icon-btn" onClick={onToggleSidebar} aria-label="Toggle sidebar" title="Toggle sidebar (Cmd+B)"><Icon name="sidebar" /></button>}
+        <span className={`head-avatar${run ? ' live' : ''}`}><Avatar size={36} /></span>
         <div className="chat-title">
           <h1>{project.name}</h1>
           <div className="chat-sub">
-            {git ? (
+            {!connected && <span className="agent-line"><i className="live-dot off" /> Reconnecting…</span>}
+            {git && (
               <span className={`branch-chip${git.isProtected ? ' protected' : ''}`} title={git.isProtected ? 'Protected branch: builds are blocked here' : 'Working branch'}>
-                <Icon name="branch" size={13} />{git.branch}
+                <Icon name="branch" size={12} />{git.branch}
               </span>
-            ) : null}
-            {git && git.base && <span className="muted small">{git.ahead} ahead of {git.base}{git.uncommitted.length ? `, ${git.uncommitted.length} uncommitted` : ''}</span>}
-            {!connected && <span className="muted small">reconnecting…</span>}
+            )}
+            {git?.base && !run && <span className="muted small nowrap">{git.ahead} ahead</span>}
           </div>
         </div>
       </header>
 
       {run && (
-        <div className={`run-rail ${run.mode}`} role="status">
+        <div className={`agent-dock ${run.mode}`} role="status" aria-live="polite">
           <div className="rail-line" aria-hidden="true" />
-          <div className="rail-body">
-            <span className="rail-mode">{run.kind === 'repair' ? `Repair ${run.repairAttempt}` : run.mode === 'plan' ? 'Planning' : 'Building'}</span>
-            <span className="rail-text">{runStatusText || `${run.agent === 'claude' ? 'Claude Code' : 'Codex'} is working`}</span>
-            <button className="btn stop" onClick={stopRun}><Icon name="stop" size={14} /> Stop</button>
+          <Mascot mood={run.mode === 'plan' ? 'planning' : 'working'} size="sm" emote={EMOTE[kindOf(lastStep)]} />
+          <div className="dock-main">
+            <p className="dock-kicker">{run.kind === 'repair' ? `Repair ${run.repairAttempt}` : run.mode === 'plan' ? 'Planning' : 'Building'}, {run.modelName ?? AGENT_NAME[run.agent]}</p>
+            <p className="dock-now">{nowText}</p>
+            <ol className="phases" aria-label="Progress">
+              {phases.map((phase) => <li key={phase.id} className={phase.state} title={phase.label}><span>{phase.label}</span></li>)}
+            </ol>
           </div>
+          <button className="btn stop round" onClick={stopRun} aria-label="Stop the agent"><Icon name="stop" size={14} /></button>
         </div>
       )}
 
@@ -135,62 +229,106 @@ export function Chat({ mobile, onToggleSidebar, onShowTab, prefill: incoming }: 
         }}
       >
         {hasMoreMessages && <button className="load-older" onClick={() => void loadOlderMessages()}>Load earlier messages</button>}
-        {items.length === 0 && (
+        {turns.length === 0 && (
           <div className="chat-intro">
-            <p className="intro-title">{project.repo ? project.repo.fullName : project.name}</p>
+            <Avatar size={52} />
+            <p className="intro-title">What are we working on? 👋</p>
             <p className="muted">
-              {project.profile ? `${project.profile.frameworks.join(', ') || project.profile.framework}, ${project.profile.packageManager}` : 'Local project'}
+              {project.repo ? project.repo.fullName : project.name}
+              {project.profile ? `, ${project.profile.frameworks.join(', ') || project.profile.framework}` : ''}
               {project.profile?.supabase ? ', Supabase' : ''}
             </p>
-            <p className="muted small">Start in <strong>Plan</strong> to have the agent read the code and propose changes without touching files. Switch to <strong>Build</strong> to make them on your working branch.</p>
+            <div className="intro-modes">
+              <p><strong>🧭 Plan</strong> reads the code and suggests what to change. Nothing gets touched.</p>
+              <p><strong>🔨 Build</strong> makes the change on your working branch, ready to preview.</p>
+            </div>
+            <div className="suggestions">
+              {[
+                { label: '🗺️ Give me a tour of this app', text: 'Give me a quick tour of this app: what it does, the main screens, and where the important code lives.', mode: 'plan' as const },
+                { label: '🐞 Find bugs worth fixing', text: 'Look through the app for bugs or broken flows a user would notice, and list the ones most worth fixing first.', mode: 'plan' as const },
+                { label: '✨ Suggest quick wins', text: 'Suggest a few quick improvements that would make this app nicer to use. Keep each one small.', mode: 'plan' as const },
+              ].map((item) => (
+                <button key={item.label} className="suggestion" onClick={() => setPrefill({ text: item.text, mode: item.mode, nonce: Date.now() })}>{item.label}</button>
+              ))}
+            </div>
           </div>
         )}
-        {items.map((item) => {
-          if (item.kind === 'steps') return <Steps key={item.id} steps={item.steps} projectId={project.id} />;
-          const message = item.message;
-          const owningRun = message.requestId ? runsById.get(message.requestId) : undefined;
-          if (message.role === 'user') {
-            return (
-              <div key={message.id} className="msg user">
-                {owningRun && <span className={`mode-tag ${owningRun.mode}`}>{owningRun.mode === 'plan' ? 'Plan' : 'Build'}</span>}
-                <div className="bubble">{message.content.split('\n\nAttached image file(s)')[0].split('\n\nSelected element in the live preview')[0]}</div>
-              </div>
-            );
-          }
-          if (message.messageType === 'error' || message.role === 'system') {
-            const isError = message.messageType === 'error';
-            return (
-              <div key={message.id} className={`msg system ${isError ? 'error' : ''}`}>
-                {isError && <Icon name="alert" size={16} />}
-                <div>
-                  <Markdown text={message.content} />
-                  {isError && (
-                    <button className="btn small" onClick={() => setPrefill({ text: `Fix this error:\n\n${message.content.slice(0, 3000)}`, mode: 'build', nonce: Date.now() })}>
-                      <Icon name="wrench" size={14} /> Fix with AI
-                    </button>
-                  )}
-                </div>
-              </div>
-            );
-          }
-          const isPlan = owningRun?.mode === 'plan' && message.id === lastPlan?.id && extractPlan(message);
+        {turns.map((turn) => {
+          const owningRun = turn.requestId ? runsById.get(turn.requestId) : undefined;
+          const live = Boolean(run && turn.requestId === run.id);
+          const prompt = turn.user ? cleanPrompt(turn.user.content) : '';
+          const showAgent = live || turn.reply || turn.work.length > 0;
+          const agent = (owningRun?.agent ?? turn.reply?.cliSource ?? turn.user?.cliSource ?? 'claude') as Agent;
+          const model = modelLabel(owningRun ?? (live ? run ?? undefined : undefined), models);
+          const effort = owningRun?.effort ? EFFORT_LABEL[owningRun.effort] ?? owningRun.effort : null;
+          const isPlan = turn.id === planTurnId;
           return (
-            <div key={message.id} className={`msg assistant${isPlan ? ' plan' : ''}`}>
-              <Markdown text={message.content} />
-              {isPlan && !run && (
-                <div className="plan-actions">
-                  <button className="btn primary" onClick={() => setPrefill({ text: `Implement the approved plan from your previous message. Follow it step by step and keep changes focused.`, mode: 'build', nonce: Date.now() })}>
-                    Approve plan and build
-                  </button>
-                  <span className="muted small">Builds on {git?.branch ?? 'the working branch'}</span>
+            <div key={turn.id} className="turn">
+              {turn.user && (
+                <div className="msg me">
+                  <div className="me-bubble">{prompt}</div>
+                  <div className="msg-foot me">
+                    {owningRun && <span className={`mode-tag ${owningRun.mode}`}>{owningRun.kind === 'repair' ? '🔧 Repair' : owningRun.mode === 'plan' ? '🧭 Plan' : '🔨 Build'}</span>}
+                    <span className="foot-time">{timeAgo(turn.user.createdAt)}</span>
+                    <CopyButton text={prompt} />
+                  </div>
                 </div>
               )}
+              {showAgent && (
+                <div className="msg ai">
+                  <div className="ai-head">
+                    <Avatar size={26} />
+                    <span className="ai-name">{AGENT_NAME[agent] ?? 'Agent'}</span>
+                    {model && <span className="model-chip" title={owningRun?.model ?? undefined}>{model}{effort ? `, ${effort}` : ''}</span>}
+                  </div>
+                  <div className={`ai-bubble${isPlan ? ' plan' : ''}`}>
+                    <Work items={turn.work} projectId={project.id} live={live} />
+                    {turn.reply ? <Reply text={turn.reply.content} clamp={!isPlan && !live} /> : live ? null : <p className="muted small">The agent finished without a written reply.</p>}
+                  </div>
+                  {turn.reply && !live && (
+                    <div className="msg-foot">
+                      <CopyButton text={turn.reply.content} />
+                      <span className="foot-time">{timeAgo(turn.reply.createdAt)}</span>
+                    </div>
+                  )}
+                </div>
+              )}
+              {isPlan && (
+                <div className="quick-replies">
+                  <span className="quick-hint">Builds on {git?.branch ?? 'the working branch'}</span>
+                  <button className="quick-reply go" onClick={() => void quickSend('Implement the approved plan from your previous message. Follow it step by step and keep changes focused.', 'build')}>
+                    🔨 Yes, build it <Icon name="chevron" size={14} />
+                  </button>
+                </div>
+              )}
+              {turn === lastTurn && offersDetail && !isPlan && (
+                <div className="quick-replies">
+                  <button className="quick-reply" onClick={() => void quickSend('Explain that more simply, in a few sentences.')}>💬 Simpler, please</button>
+                  <button className="quick-reply go" onClick={() => void quickSend('Yes, give me the technical details.')}>🧰 Show me the details <Icon name="chevron" size={14} /></button>
+                </div>
+              )}
+              {turn.notes.map((note) => {
+                const isError = note.messageType === 'error';
+                return (
+                  <div key={note.id} className={`note${isError ? ' error' : ''}`}>
+                    <span className="note-icon" aria-hidden="true">{isError ? '⚠️' : 'ℹ️'}</span>
+                    <div className="note-body">
+                      <Markdown text={note.content} />
+                      {isError && (
+                        <button className="btn small" onClick={() => setPrefill({ text: `Fix this error:\n\n${note.content.slice(0, 3000)}`, mode: 'build', nonce: Date.now() })}>
+                          <Icon name="wrench" size={14} /> Fix with AI
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           );
         })}
-        {runs.slice(0, 1).map((last) => (!run && last && (
-          <RunSummary key={last.id} run={last} diagnostics={diagnostics} onShowTab={onShowTab} onRepair={(text) => setPrefill({ text, mode: 'build', nonce: Date.now() })} />
-        )))}
+        {!run && runs[0] && (
+          <RunSummary run={runs[0]} diagnostics={diagnostics} onShowTab={onShowTab} onRepair={(text) => setPrefill({ text, mode: 'build', nonce: Date.now() })} />
+        )}
       </div>
 
       <Composer
@@ -206,26 +344,29 @@ export function Chat({ mobile, onToggleSidebar, onShowTab, prefill: incoming }: 
 
 function RunSummary({ run, diagnostics, onShowTab, onRepair }: { run: Run; diagnostics: any; onShowTab: (tab: OutputTab) => void; onRepair: (text: string) => void }) {
   const tone = run.status === 'succeeded' ? 'ok' : run.status === 'stopped' ? 'muted' : 'bad';
+  const emoji = run.status === 'succeeded' ? '✅' : run.status === 'stopped' ? '⏹️' : '⚠️';
   const checks = diagnostics && diagnostics.runId === run.id ? diagnostics : null;
+  const what = run.mode === 'plan' ? 'Plan' : run.kind === 'repair' ? 'Repair' : 'Build';
+  const changed = run.changedFiles.length;
   return (
     <div className={`run-summary ${tone}`}>
-      <div className="summary-line">
-        <Icon name={run.status === 'succeeded' ? 'check' : 'alert'} size={15} />
+      <p className="summary-line">
+        <span aria-hidden="true">{emoji}</span>
         <span>
-          {run.mode === 'plan' ? 'Plan' : run.kind === 'repair' ? 'Repair' : 'Build'} {run.status === 'succeeded' ? 'finished' : run.status} {timeAgo(run.finishedAt)}
+          {what} {run.status === 'succeeded' ? 'finished' : run.status} {timeAgo(run.finishedAt)}
           {run.mode === 'plan' && run.planVerified ? '. No files were changed.' : ''}
-          {run.mode === 'build' && run.changedFiles.length > 0 ? `. ${run.changedFiles.length} file${run.changedFiles.length === 1 ? '' : 's'} changed${run.checkpoint ? `, checkpoint ${run.checkpoint.slice(0, 7)}` : ''}.` : ''}
+          {run.mode === 'build' && changed > 0 ? `. ${changed} file${changed === 1 ? '' : 's'} changed.` : ''}
         </span>
-      </div>
-      {run.mode === 'build' && run.changedFiles.length > 0 && (
+      </p>
+      {run.mode === 'build' && changed > 0 && (
         <div className="summary-actions">
+          <button className="btn small" onClick={() => onShowTab('preview')}>👀 Open preview</button>
           <button className="btn small" onClick={() => onShowTab('changes')}>Review changes</button>
-          <button className="btn small" onClick={() => onShowTab('preview')}>Open preview</button>
         </div>
       )}
       {checks && (
         <div className={`summary-checks ${checks.running ? '' : checks.ok ? 'ok' : 'bad'}`}>
-          {checks.running ? 'Type check running…' : checks.ok ? 'Type check passed.' : `Type check found ${checks.errorCount} error(s).`}
+          {checks.running ? 'Type check running…' : checks.ok ? 'Type check passed.' : `Type check found ${checks.errorCount} error${checks.errorCount === 1 ? '' : 's'}.`}
           {checks.ok === false && (
             <button className="btn small" onClick={() => onRepair(`Fix these type errors:\n${(checks.errors ?? []).slice(0, 20).map((e: any) => `${e.file}:${e.line} ${e.code} ${e.message}`).join('\n')}`)}>
               <Icon name="wrench" size={14} /> Fix with AI

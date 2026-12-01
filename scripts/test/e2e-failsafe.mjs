@@ -86,7 +86,7 @@ execFileSync('git', ['checkout', '-q', '-b', 'wb/move-test'], { cwd: repo });
 execFileSync('git', ['config', 'user.name', 'Workbench'], { cwd: repo });
 execFileSync('git', ['config', 'user.email', 'wb@localhost'], { cwd: repo });
 
-const engine = http.createServer((req, res) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ patchLevel: 'workbench-1', projectsDir })); });
+const engine = http.createServer((req, res) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ patchLevel: 'workbench-2', projectsDir })); });
 await new Promise((resolve) => engine.listen(0, '127.0.0.1', resolve));
 
 Object.assign(process.env, {

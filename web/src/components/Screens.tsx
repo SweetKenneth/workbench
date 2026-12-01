@@ -5,7 +5,8 @@ import { useWorkspace } from '../store';
 import { Icon, type IconName } from '../icons';
 import { Mascot, moodFor } from './Brand';
 import { Checks } from './Checks';
-import { ProjectList } from './Sidebar';
+import { ProjectList, ProjectThumb } from './Sidebar';
+import { Agents, Connections, ProjectSettings, Security } from './SettingsDialog';
 import type { MobileScreen } from './Shell';
 
 export function ScreenHeader({ title, onBack, right }: { title: string; onBack?: () => void; right?: ReactNode }) {
@@ -55,53 +56,98 @@ export function BuildScreen({ go }: { go: (screen: MobileScreen) => void }) {
   );
 }
 
-const MORE: Array<{ id: MobileScreen; label: string; hint: string; icon: IconName }> = [
-  { id: 'code', label: 'Code', hint: 'Files and the editor', icon: 'code' },
-  { id: 'preview', label: 'Preview', hint: 'The running app', icon: 'preview' },
-  { id: 'changes', label: 'Changes', hint: 'What the agents changed', icon: 'branch' },
-  { id: 'checks', label: 'Checks', hint: 'Type check results', icon: 'check' },
-  { id: 'logs', label: 'Logs', hint: 'Dev server and jobs', icon: 'terminal' },
-  { id: 'history', label: 'History', hint: 'Checkpoints and restore', icon: 'history' },
-  { id: 'ship', label: 'Ship and deploy', hint: 'Branch, push, pull request, Vercel', icon: 'rocket' },
-  { id: 'database', label: 'Database and FAILSAFE', hint: 'Move and back up the backend', icon: 'database' },
+type MenuItem = { id: MobileScreen; label: string; hint: string; icon: IconName; tint: string; needsProject?: boolean };
+
+const WORKSPACE: MenuItem[] = [
+  { id: 'code', label: 'Code', hint: 'Files and the editor', icon: 'code', tint: 'cyan', needsProject: true },
+  { id: 'preview', label: 'Preview', hint: 'The running app', icon: 'preview', tint: 'azure', needsProject: true },
+  { id: 'changes', label: 'Changes', hint: 'What the agents changed', icon: 'branch', tint: 'violet', needsProject: true },
+  { id: 'history', label: 'History', hint: 'Checkpoints and restore', icon: 'history', tint: 'magenta', needsProject: true },
+  { id: 'logs', label: 'Logs', hint: 'Dev server and jobs', icon: 'terminal', tint: 'slate', needsProject: true },
+];
+const SHIP: MenuItem[] = [
+  { id: 'ship', label: 'Ship and deploy', hint: 'Branch, push, pull request, Vercel', icon: 'rocket', tint: 'ember', needsProject: true },
+  { id: 'database', label: 'Database and FAILSAFE', hint: 'Move and back up the backend', icon: 'database', tint: 'ok', needsProject: true },
 ];
 
-export function MoreScreen({ go, openSettings }: { go: (screen: MobileScreen) => void; openSettings: () => void }) {
-  const { project, git, diagnostics, previewErrors, status } = useWorkspace();
+export function MoreScreen({ go }: { go: (screen: MobileScreen) => void }) {
+  const { project, git, previewErrors, status } = useWorkspace();
+  const agents = status?.agents ?? {};
+  const connections = status?.connections ?? {};
+  const signedIn = (['claude', 'codex'] as const).filter((agent) => agents[agent]?.signedIn).map((agent) => (agent === 'claude' ? 'Claude' : 'Codex'));
+  const setup: MenuItem[] = [
+    { id: 'agents', label: 'Agents and models', hint: signedIn.length ? `${signedIn.join(' and ')} signed in` : 'No agent signed in yet', icon: 'sparkle', tint: 'violet' },
+    { id: 'connections', label: 'Connections', hint: `GitHub ${connections.github?.set ? '✓' : '✕'}, Vercel ${connections.vercel?.set ? '✓' : '✕'}`, icon: 'github', tint: 'azure' },
+    { id: 'projectsettings', label: 'This project', hint: 'Auto repair and detected setup', icon: 'tune', tint: 'cyan', needsProject: true },
+    { id: 'security', label: 'Security', hint: 'Devices, sign out, audit log', icon: 'lock', tint: 'slate' },
+  ];
   const badge = (id: MobileScreen) => {
-    if (id === 'changes' && git && git.ahead + git.uncommitted.length > 0) return git.ahead + git.uncommitted.length;
-    if (id === 'checks' && diagnostics?.ok === false) return diagnostics.errorCount;
-    if (id === 'logs' && previewErrors.length) return previewErrors.length;
+    if (id === 'changes' && git && git.ahead + git.uncommitted.length > 0) return { value: git.ahead + git.uncommitted.length, bad: false };
+    if (id === 'logs' && previewErrors.length) return { value: previewErrors.length, bad: true };
+    if (id === 'agents' && signedIn.length === 0) return { value: '!', bad: true };
     return null;
   };
+  const menu = (title: string, items: MenuItem[]) => (
+    <section className="menu-group">
+      <h2 className="menu-title">{title}</h2>
+      <ul className="menu">
+        {items.map((item) => {
+          const mark = badge(item.id);
+          return (
+            <li key={item.id}>
+              <button onClick={() => go(item.id)} disabled={item.needsProject && !project}>
+                <span className={`menu-icon tint-${item.tint}`}><Icon name={item.icon} size={19} /></span>
+                <span className="menu-main"><span>{item.label}</span><span className="menu-hint">{item.hint}</span></span>
+                {mark ? <span className={`badge${mark.bad ? ' bad' : ''}`}>{mark.value}</span> : null}
+                <Icon name="chevron" size={16} className="menu-chev" />
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
   return (
     <div className="screen more-screen">
       <ScreenHeader title="More" />
       <div className="screen-scroll">
-        <ul className="menu">
-          {MORE.map((item) => (
-            <li key={item.id}>
-              <button onClick={() => go(item.id)} disabled={!project}>
-                <span className="menu-icon"><Icon name={item.icon} size={19} /></span>
-                <span className="menu-main"><span>{item.label}</span><span className="menu-hint">{item.hint}</span></span>
-                {badge(item.id) ? <span className={`badge${item.id === 'changes' ? '' : ' bad'}`}>{badge(item.id)}</span> : null}
-                <Icon name="chevron" size={16} className="menu-chev" />
-              </button>
-            </li>
-          ))}
-          <li>
-            <button onClick={openSettings}>
-              <span className="menu-icon"><Icon name="settings" size={19} /></span>
-              <span className="menu-main"><span>Settings</span><span className="menu-hint">Agents, connections, security</span></span>
-              <Icon name="chevron" size={16} className="menu-chev" />
-            </button>
-          </li>
-        </ul>
-        <p className="muted small engine-line"><span className={`engine-dot ${status?.engine?.ok ? 'ok' : 'down'}`} /> {status?.engine?.ok ? 'Engine connected' : 'Engine offline'}</p>
+        {project && (
+          <div className="profile-card">
+            <ProjectThumb name={project.name} size={48} />
+            <div className="plate-main">
+              <span className="plate-title">{project.name}</span>
+              <span className="plate-meta">{project.repo?.fullName ?? 'Local project'}</span>
+            </div>
+            <span className={`status-chip ${status?.engine?.ok ? 'ok' : 'bad'}`}>{status?.engine?.ok ? '● Online' : '● Offline'}</span>
+          </div>
+        )}
+        {menu('Workspace', WORKSPACE)}
+        {menu('Ship', SHIP)}
+        {menu('Setup', setup)}
       </div>
     </div>
   );
 }
+
+const SETUP_TITLES: Record<string, string> = { agents: 'Agents and models', connections: 'Connections', projectsettings: 'This project', security: 'Security' };
+
+export function SetupScreen({ id, onBack, onSignedOut }: { id: MobileScreen; onBack: () => void; onSignedOut: () => void }) {
+  return (
+    <div className="screen setup-screen">
+      <ScreenHeader title={SETUP_TITLES[id] ?? 'Settings'} onBack={onBack} />
+      <div className="screen-scroll">
+        <div className="setup-body">
+          {id === 'agents' && <Agents />}
+          {id === 'connections' && <Connections />}
+          {id === 'projectsettings' && <ProjectSettings />}
+          {id === 'security' && <Security onSignedOut={onSignedOut} />}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export const isSetupScreen = (id: string) => id in SETUP_TITLES;
 
 export function ProjectsScreen({ openImport, onOpened }: { openImport: () => void; onOpened: () => void }) {
   return (

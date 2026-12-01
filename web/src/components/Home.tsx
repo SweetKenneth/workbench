@@ -1,11 +1,13 @@
-// Home: the mascot, one command bar, five quick actions, the open project and what the agent
-// is doing right now. Everything shown is live state; nothing here is decorative data.
-import { useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { post } from '../api';
+// Home: the mascot, one command bar with four intents, the open project and, while the agent
+// works, a live card you can watch. Everything shown is live state; nothing here is decorative data.
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { get, post } from '../api';
 import { useWorkspace } from '../store';
 import { Icon, type IconName } from '../icons';
-import { Mascot, Wordmark, moodFor, type MascotMood } from './Brand';
-import type { Mode } from '../types';
+import { Mascot, MOOD_EMOTE, Wordmark, moodFor, type MascotMood } from './Brand';
+import { activity, EMOTE, kindOf, phasesFor, runMessages } from './activity';
+import { ProjectThumb } from './Sidebar';
+import type { Mode, Run } from '../types';
 import type { MobileScreen } from './Shell';
 
 const PLAN_WORDS = /^(plan|ask|review|explain|why|how|what|where|which|should|can|could|is|are|does|do)\b/i;
@@ -18,39 +20,60 @@ export function inferMode(text: string, fallback: Mode): Mode {
   return fallback;
 }
 
-const SAYS: Record<MascotMood, string> = {
-  idle: 'Ready for your next command.',
-  working: 'Working on your changes.',
-  planning: 'Thinking it through first.',
-  done: 'Done. Want to look at the preview?',
-  trouble: 'Something needs fixing. Tap Fix and I will take it from there.',
-};
+type Intent = 'build' | 'fix' | 'review' | 'ask';
+const INTENTS: Array<{ id: Intent; label: string; icon: IconName; mode: Mode; placeholder: string }> = [
+  { id: 'build', label: 'Build', icon: 'hammer', mode: 'build', placeholder: 'What should I build?' },
+  { id: 'fix', label: 'Fix', icon: 'wrench', mode: 'build', placeholder: 'What’s broken?' },
+  { id: 'review', label: 'Review', icon: 'preview', mode: 'plan', placeholder: 'Review this branch, or say what to look at' },
+  { id: 'ask', label: 'Ask', icon: 'ask', mode: 'plan', placeholder: 'Ask anything about the code' },
+];
+const REVIEW_PROMPT = 'Review the changes on this branch: what changed, anything risky, and anything I should test before shipping.';
+const AGENT_NAME: Record<string, string> = { claude: 'Claude Code', codex: 'Codex' };
 
-export function Home({ go, openChat, openSettings }: { go: (screen: MobileScreen) => void; openChat: (prefill?: { text: string; mode: Mode }) => void; openSettings: () => void }) {
-  const { project, projectId, run, runs, runStatusText, git, preview, diagnostics, status, notify, stopRun } = useWorkspace();
+export function Home({ go, openChat }: { go: (screen: MobileScreen) => void; openChat: (prefill?: { text: string; mode: Mode }) => void }) {
+  const { project, projectId, run, runs, messages, runStatusText, git, preview, diagnostics, status, notify, stopRun, models } = useWorkspace();
   const [text, setText] = useState('');
-  const [override, setOverride] = useState<Mode | null>(null);
+  const [intent, setIntent] = useState<Intent>(() => (localStorage.getItem('wb.intent') as Intent) || 'build');
   const [busy, setBusy] = useState(false);
+  const [style, setStyle] = useState<'friendly' | 'detailed'>('friendly');
   const area = useRef<HTMLTextAreaElement>(null);
-  const stored = (localStorage.getItem('wb.mode') as Mode) || 'plan';
-  const mode = override ?? inferMode(text, stored);
+  const chosen = INTENTS.find((item) => item.id === intent) ?? INTENTS[0];
   const last = useMemo(() => [...runs].sort((a, b) => b.startedAt.localeCompare(a.startedAt))[0] ?? null, [runs]);
   const mood = moodFor(run, last);
   const changes = git ? git.ahead + git.uncommitted.length : 0;
-  const blocked = mode === 'build' && git?.isProtected && project?.source === 'github';
   const failing = diagnostics && diagnostics.ok === false ? diagnostics.errorCount : 0;
+  const errorsPrompt = failing && diagnostics?.errors?.length
+    ? `Fix these errors without changing behavior beyond what is needed:\n${diagnostics.errors.slice(0, 25).map((e: any) => `${e.file}:${e.line}:${e.column} ${e.code} ${e.message}`).join('\n')}`
+    : '';
+  const fallbackPrompt = intent === 'review' ? REVIEW_PROMPT : intent === 'fix' ? errorsPrompt : '';
+  const prompt = text.trim() || fallbackPrompt;
+  const blocked = chosen.mode === 'build' && git?.isProtected && project?.source === 'github';
+  const live = useMemo(() => (run ? runMessages(messages, run.id) : null), [messages, run]);
+  const lastStep = live?.steps[live.steps.length - 1];
+  const agentReady = Boolean(project && status?.agents?.[project.settings.agent]?.signedIn);
+  const agent = project?.settings.agent ?? 'claude';
+  const modelName = models[agent]?.models.find((item) => item.id === project?.settings.model)?.name
+    ?? (project?.settings.model ? project.settings.model : runs.find((item) => item.agent === agent && !item.model && item.modelName)?.modelName ?? 'default model');
+
+  useEffect(() => {
+    get('/api/v1/settings/reply-style').then((result) => setStyle(result.style)).catch(() => undefined);
+  }, []);
+
+  function pick(next: Intent) {
+    setIntent(next);
+    try { localStorage.setItem('wb.intent', next); } catch { /* private mode */ }
+    area.current?.focus();
+  }
 
   async function send() {
-    if (!projectId || !project || !text.trim() || busy || run) return;
+    if (!projectId || !project || !prompt || busy || run) return;
     if (blocked) { notify(`You are on ${git?.branch}. Start a working branch before building.`, 'error'); return; }
     setBusy(true);
     try {
       await post(`/api/v1/projects/${projectId}/runs`, {
-        prompt: text.trim(), mode, agent: project.settings.agent, model: project.settings.model ?? null, effort: project.settings.effort ?? null, images: [], selection: null,
+        prompt, mode: chosen.mode, agent: project.settings.agent, model: project.settings.model ?? null, effort: project.settings.effort ?? null, images: [], selection: null,
       });
-      try { localStorage.setItem('wb.mode', mode); } catch { /* private mode */ }
       setText('');
-      setOverride(null);
       openChat();
     } catch (error) {
       notify((error as Error).message, 'error');
@@ -62,63 +85,70 @@ export function Home({ go, openChat, openSettings }: { go: (screen: MobileScreen
     if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); void send(); }
   };
 
-  const actions: Array<{ id: string; label: string; icon: IconName; act: () => void; hot?: boolean }> = [
-    { id: 'build', label: 'Build', icon: 'hammer', act: () => go('build') },
-    {
-      id: 'fix', label: 'Fix', icon: 'wrench', hot: failing > 0,
-      act: () => openChat(failing && diagnostics?.errors?.length
-        ? { text: `Fix these errors without changing behavior beyond what is needed:\n${diagnostics.errors.slice(0, 25).map((e: any) => `${e.file}:${e.line}:${e.column} ${e.code} ${e.message}`).join('\n')}`, mode: 'build' }
-        : { text: 'Fix ', mode: 'build' }),
-    },
-    { id: 'review', label: 'Review', icon: 'preview', act: () => openChat({ text: 'Review the changes on this branch: what changed, anything risky, and anything I should test before shipping.', mode: 'plan' }) },
-    { id: 'deploy', label: 'Deploy', icon: 'rocket', act: () => go('ship') },
-    { id: 'ask', label: 'Ask', icon: 'ask', act: () => openChat({ text: '', mode: 'plan' }) },
-  ];
+  const says = speech(mood, project?.name ?? null, run, lastStep ? activity(lastStep) : runStatusText);
+  const emote = run ? EMOTE[kindOf(lastStep)] : MOOD_EMOTE[mood];
 
   return (
     <div className="home">
       <header className="home-head">
         <Wordmark size="sm" />
-        <span className={`engine-dot ${status?.engine?.ok ? 'ok' : 'down'}`} title={status?.engine?.ok ? 'Engine connected' : 'Engine offline'} />
-        <button className="icon-btn" onClick={openSettings} aria-label="Settings"><Icon name="settings" /></button>
+        {project && (
+          <button className={`status-pill ${agentReady ? 'ok' : 'bad'}`} onClick={() => go('agents')}>
+            <i className="live-dot on" /> {agentReady ? `${AGENT_NAME[agent]} ready` : `Sign in ${AGENT_NAME[agent]}`}
+          </button>
+        )}
       </header>
 
       <div className="home-scroll">
         <section className="hero">
           <p className={`bubble-ch mood-${mood}`} aria-live="polite">
-            {mood === 'working' || mood === 'planning' ? (runStatusText || SAYS[mood]) : project ? SAYS[mood] : 'Open a project to get started.'}
-            {project && mood === 'idle' && <span className="bubble-sub">{project.name} is open.</span>}
+            {says.title}
+            {says.sub && <span className="bubble-sub">{says.sub}</span>}
           </p>
-          <Mascot mood={mood} className="hero-mascot" />
+          <Mascot mood={mood} className="hero-mascot" emote={emote} />
         </section>
 
         {project ? (
           <>
-            <div className={`command ${mode}${run ? ' busy' : ''}`}>
+            <div className={`command ${chosen.mode}${run ? ' busy' : ''}`}>
               <Icon name="sparkle" size={18} className="command-spark" />
               <textarea ref={area} rows={text.includes('\n') ? 4 : 1} value={text} onChange={(e) => setText(e.target.value)} onKeyDown={onKey}
-                placeholder={run ? 'The agent is working. Watch it in Chat.' : 'Give me a command…'} disabled={Boolean(run)} aria-label="Command" />
-              <button className={`mode-chip ${mode}`} onClick={() => setOverride(mode === 'plan' ? 'build' : 'plan')} aria-label={`Mode: ${mode}. Tap to switch.`} disabled={Boolean(run)}>
-                {mode === 'plan' ? 'Plan' : 'Build'}
-              </button>
-              <button className="command-send" onClick={() => void send()} disabled={!text.trim() || busy || Boolean(run)} aria-label="Send">
+                placeholder={run ? 'The agent is working. Watch it below.' : intent === 'fix' && failing ? `Fix the ${failing} error${failing === 1 ? '' : 's'}, or say what’s broken` : chosen.placeholder}
+                disabled={Boolean(run)} aria-label="Command" />
+              <button className="command-send" onClick={() => void send()} disabled={!prompt || busy || Boolean(run)} aria-label={`Send: ${chosen.label}`}>
                 <Icon name="send" size={18} />
               </button>
             </div>
-            {blocked && text.trim() && <p className="command-note">You are on <code>{git?.branch}</code>. Start a working branch (Deploy, then Branch) before building, or switch to Plan.</p>}
 
-            <nav className="quick" aria-label="Quick actions">
-              {actions.map((a) => (
-                <button key={a.id} onClick={a.act} className={a.hot ? 'hot' : ''} disabled={Boolean(run) && a.id !== 'build' && a.id !== 'deploy'}>
-                  <span className="quick-icon"><Icon name={a.icon} size={21} /></span>
-                  <span>{a.label}</span>
-                  {a.hot && <i className="quick-badge">{failing}</i>}
+            <nav className="quick" aria-label="What to do">
+              {INTENTS.map((item) => (
+                <button key={item.id} onClick={() => pick(item.id)} className={`tint-${item.id}${intent === item.id ? ' on' : ''}${item.id === 'fix' && failing ? ' hot' : ''}`} aria-pressed={intent === item.id} disabled={Boolean(run)}>
+                  <span className="quick-icon"><Icon name={item.icon} size={22} /></span>
+                  <span>{item.label}</span>
+                  {item.id === 'fix' && failing > 0 && <i className="quick-badge">{failing}</i>}
                 </button>
               ))}
+              <button className="tint-deploy" onClick={() => go('ship')}>
+                <span className="quick-icon"><Icon name="rocket" size={22} /></span>
+                <span>Deploy</span>
+              </button>
             </nav>
 
+            <button className="run-config" onClick={() => go('agents')}>
+              <span>🤖 {AGENT_NAME[agent]}, {modelName}</span>
+              <span>{style === 'friendly' ? '💬 Plain English' : '🧰 Full detail'}</span>
+              <Icon name="chevron" size={14} />
+            </button>
+            {blocked && <p className="command-note">You are on <code>{git?.branch}</code>, a protected branch. Start a working branch in Ship before building, or use Review or Ask.</p>}
+
+            {run && live ? (
+              <WorkCard run={run} steps={live.steps} hasNotes={live.notes.length > 0} mood={mood} onWatch={() => openChat()} onStop={() => void stopRun()} />
+            ) : last ? (
+              <LastRun run={last} onOpen={() => openChat()} onPreview={() => go('preview')} onFix={() => pick('fix')} />
+            ) : null}
+
             <button className="plate project-plate" onClick={() => go('projects')}>
-              <span className="plate-icon"><Icon name="project" size={20} /></span>
+              <ProjectThumb name={project.name} size={44} />
               <span className="plate-main">
                 <span className="plate-kicker">Active project</span>
                 <span className="plate-title">{project.name}</span>
@@ -128,38 +158,9 @@ export function Home({ go, openChat, openSettings }: { go: (screen: MobileScreen
                 </span>
               </span>
               <span className={`status-chip ${preview.status === 'running' ? 'ok' : preview.status === 'starting' ? 'warm' : ''}`}>
-                {preview.status === 'running' ? 'Dev server ready' : preview.status === 'starting' ? 'Starting' : 'Preview off'}
+                {preview.status === 'running' ? '● Dev server ready' : preview.status === 'starting' ? 'Starting…' : 'Preview off'}
               </span>
             </button>
-
-            {run ? (
-              <section className="plate run-plate">
-                <div className="spectrum-line moving" />
-                <div className="run-plate-body">
-                  <Mascot mood={mood} size="sm" />
-                  <div className="plate-main">
-                    <span className="plate-kicker">{run.mode === 'plan' ? 'Planning' : 'Building'} with {run.agent === 'claude' ? 'Claude Code' : 'Codex'}</span>
-                    <span className="plate-title">{runStatusText || 'Working…'}</span>
-                    <span className="plate-meta">Started {new Date(run.startedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</span>
-                  </div>
-                </div>
-                <div className="row-actions">
-                  <button className="btn primary" onClick={() => openChat()}>Watch</button>
-                  <button className="btn stop" onClick={() => void stopRun()}>Stop</button>
-                </div>
-              </section>
-            ) : last ? (
-              <section className={`plate last-plate ${last.status === 'succeeded' && (!last.diagnostics || last.diagnostics.ok) ? 'ok' : last.status === 'failed' || last.diagnostics?.ok === false ? 'bad' : ''}`}>
-                <span className="plate-kicker">Last run, {timeAgo(last.finishedAt ?? last.startedAt)}</span>
-                <span className="plate-title">{summaryOf(last)}</span>
-                <p className="plate-prompt">{last.prompt}</p>
-                <div className="row-actions">
-                  {last.mode === 'build' && <button className="btn small" onClick={() => go('changes')}>Review changes</button>}
-                  <button className="btn small" onClick={() => go('preview')}>Open preview</button>
-                  <button className="btn small ghost" onClick={() => openChat()}>Chat</button>
-                </div>
-              </section>
-            ) : null}
           </>
         ) : (
           <div className="home-empty">
@@ -168,6 +169,63 @@ export function Home({ go, openChat, openSettings }: { go: (screen: MobileScreen
         )}
       </div>
     </div>
+  );
+}
+
+function speech(mood: MascotMood, name: string | null, run: Run | null, now: string): { title: string; sub?: string } {
+  if (!name) return { title: 'Hi! Open a project and I’ll get to work. ✨' };
+  if (run) return { title: `${now || '💭 Working'}…`, sub: `${run.mode === 'plan' ? 'Planning' : 'Building'} on ${name}` };
+  if (mood === 'done') return { title: 'All done! ✅', sub: 'Want to see it in the preview?' };
+  if (mood === 'trouble') return { title: 'Something needs fixing.', sub: 'Tap Fix and I’ll take care of it.' };
+  return { title: `Ready for your next command, ${name}? ✨` };
+}
+
+function WorkCard({ run, steps, hasNotes, mood, onWatch, onStop }: { run: Run; steps: Parameters<typeof phasesFor>[1]; hasNotes: boolean; mood: MascotMood; onWatch: () => void; onStop: () => void }) {
+  const phases = phasesFor(run, steps, hasNotes);
+  const done = phases.filter((phase) => phase.state === 'done').length;
+  const lastStep = steps[steps.length - 1];
+  return (
+    <section className="plate work-plate">
+      <div className="work-plate-top">
+        <Mascot mood={mood} size="sm" emote={EMOTE[kindOf(lastStep)]} />
+        <div className="plate-main">
+          <span className="plate-kicker"><i className="live-dot on" /> Command Handler is working…</span>
+          <span className="plate-title">{run.mode === 'plan' ? 'Planning your changes' : 'Coding your changes'}</span>
+          <span className="plate-meta">{run.modelName ?? AGENT_NAME[run.agent]}</span>
+        </div>
+      </div>
+      <div className="phase-bar" aria-hidden="true"><span style={{ width: `${Math.round(((done + 0.5) / phases.length) * 100)}%` }} /></div>
+      <ol className="phase-list">
+        {phases.map((phase) => (
+          <li key={phase.id} className={phase.state}>
+            <span className="phase-mark">{phase.state === 'done' ? <Icon name="check" size={12} /> : null}</span>
+            {phase.label}{phase.state === 'now' ? '…' : ''}
+          </li>
+        ))}
+      </ol>
+      <div className="row-actions">
+        <button className="btn primary" onClick={onWatch}>👀 Watch it work</button>
+        <button className="btn stop" onClick={onStop}><Icon name="stop" size={13} /> Stop</button>
+      </div>
+    </section>
+  );
+}
+
+function LastRun({ run, onOpen, onPreview, onFix }: { run: Run; onOpen: () => void; onPreview: () => void; onFix: () => void }) {
+  const failed = run.status === 'failed' || run.diagnostics?.ok === false;
+  const tone = run.status === 'succeeded' && !failed ? 'ok' : failed ? 'bad' : '';
+  const emoji = tone === 'ok' ? '✅' : tone === 'bad' ? '⚠️' : '⏹️';
+  return (
+    <section className={`plate last-plate ${tone}`} onClick={onOpen} role="button" tabIndex={0} onKeyDown={(e) => { if (e.key === 'Enter') onOpen(); }}>
+      <span className="plate-kicker">Last run, {timeAgo(run.finishedAt ?? run.startedAt)}{run.modelName ? `, ${run.modelName}` : ''}</span>
+      <span className="plate-title">{emoji} {summaryOf(run)}</span>
+      <p className="plate-prompt">{run.prompt}</p>
+      <div className="row-actions" onClick={(e) => e.stopPropagation()}>
+        {failed ? <button className="btn primary small" onClick={onFix}>🔧 Fix it</button>
+          : run.mode === 'build' && run.changedFiles.length > 0 ? <button className="btn primary small" onClick={onPreview}>👀 Open preview</button>
+          : <button className="btn primary small" onClick={onOpen}>📋 Read the {run.mode === 'plan' ? 'plan' : 'reply'}</button>}
+      </div>
+    </section>
   );
 }
 

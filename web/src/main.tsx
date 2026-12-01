@@ -4,6 +4,7 @@ import { get, setUnauthorizedHandler } from './api';
 import { WorkspaceProvider } from './store';
 import { Login } from './components/Login';
 import { Shell } from './components/Shell';
+import { useKeyboardInset } from './components/ui';
 import '@fontsource/figtree/latin-400.css';
 import '@fontsource/figtree/latin-500.css';
 import '@fontsource/figtree/latin-600.css';
@@ -14,6 +15,7 @@ import './styles.css';
 
 function App() {
   const [session, setSession] = useState<{ authenticated: boolean; ownerConfigured: boolean } | null>(null);
+  useKeyboardInset();
   const check = useCallback(async () => {
     try {
       setSession(await get('/api/v1/auth/session'));

@@ -7,12 +7,16 @@
 // POST /__scenario { "calls": [{ "tool": "Write", "input": {...} }, ...], "answer": "text" }
 // sets what the model does on the next run: each request that carries tools gets the next
 // scripted tool call; when the calls are used up it answers with the text.
+// GET /__system returns the system prompts and newest prompt text sent since the scenario was
+// set, so a test can check which instructions the agent was given.
 import http from 'node:http';
 
 const port = Number(process.argv[2] || 4599);
 let scenario = { calls: [], answer: 'Done.' };
 let cursor = 0;
 const log = [];
+let systems = [];
+let prompts = [];
 
 const server = http.createServer((req, res) => {
   let data = '';
@@ -22,7 +26,13 @@ const server = http.createServer((req, res) => {
       scenario = JSON.parse(data);
       cursor = 0;
       log.length = 0;
+      systems = [];
+      prompts = [];
       res.writeHead(200, { 'content-type': 'application/json' }).end('{"ok":true}');
+      return;
+    }
+    if (req.url === '/__system') {
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ systems, prompts }));
       return;
     }
     if (req.url === '/__log') {
@@ -31,6 +41,12 @@ const server = http.createServer((req, res) => {
     }
     if (!req.url.startsWith('/v1/messages')) { res.writeHead(404).end(); return; }
     const body = JSON.parse(data || '{}');
+    if (body.tools?.length) {
+      systems.push(body.system ?? null);
+      // The newest text the owner's side sent (the prompt, not a tool result)
+      const texts = (body.messages ?? []).filter((m) => m.role === 'user').flatMap((m) => (typeof m.content === 'string' ? [m.content] : (m.content ?? []).filter((b) => b.type === 'text').map((b) => b.text)));
+      prompts.push(texts[texts.length - 1] ?? null);
+    }
     const last = body.messages?.[body.messages.length - 1];
     const blocks = Array.isArray(last?.content) ? last.content : [];
     for (const block of blocks) if (block.type === 'tool_result') log.push({ tool_result: typeof block.content === 'string' ? block.content : JSON.stringify(block.content), is_error: Boolean(block.is_error) });

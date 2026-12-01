@@ -21,13 +21,18 @@ export function moodFor(run: Run | null, last: Run | null): MascotMood {
   return 'idle';
 }
 
-export function Mascot({ mood = 'idle', size = 'md', className = '' }: { mood?: MascotMood; size?: 'sm' | 'md' | 'lg'; className?: string }) {
+export function Mascot({ mood = 'idle', size = 'md', className = '', emote }: { mood?: MascotMood; size?: 'sm' | 'md' | 'lg'; className?: string; emote?: string }) {
   return (
     <div className={`mascot ${size} mood-${mood} ${className}`} aria-hidden="true">
+      <span className="mascot-glow" />
       <img src={size === 'sm' ? '/brand/mascot-sm.webp' : '/brand/mascot.webp'} alt="" />
+      {emote && <span key={emote} className="emote">{emote}</span>}
     </div>
   );
 }
+
+/** The emote the mascot shows when nothing is running */
+export const MOOD_EMOTE: Record<MascotMood, string | undefined> = { idle: undefined, working: '⚡', planning: '💭', done: '✅', trouble: '⚠️' };
 
 export function Avatar({ size = 28 }: { size?: number }) {
   return <img className="avatar-ch" src="/brand/avatar.webp" alt="" width={size} height={size} />;

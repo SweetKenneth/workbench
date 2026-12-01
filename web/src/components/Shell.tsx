@@ -1,12 +1,12 @@
 import { useEffect, useState } from 'react';
 import { useWorkspace } from '../store';
 import { Icon } from '../icons';
-import { Resizer, useKeyboardInset, useMedia, usePersistentNumber } from './ui';
+import { Resizer, useMedia, usePersistentNumber } from './ui';
 import { Sidebar } from './Sidebar';
 import { Chat } from './Chat';
 import { Output, type OutputTab } from './Output';
 import { Home } from './Home';
-import { BuildScreen, MoreScreen, ProjectsScreen, ScreenHeader } from './Screens';
+import { BuildScreen, isSetupScreen, MoreScreen, ProjectsScreen, ScreenHeader, SetupScreen } from './Screens';
 import { ImportDialog } from './ImportDialog';
 import { SettingsDialog } from './SettingsDialog';
 
@@ -15,12 +15,11 @@ export function Shell({ onSignedOut }: { onSignedOut: () => void }) {
   const mobile = useMedia('(max-width: 820px), (max-height: 500px) and (pointer: coarse)');
   const [importing, setImporting] = useState(false);
   const [settings, setSettings] = useState(false);
-  useKeyboardInset();
   const shared = { openImport: () => setImporting(true), openSettings: () => setSettings(true) };
 
   return (
     <>
-      {mobile ? <MobileShell {...shared} /> : <DesktopShell {...shared} />}
+      {mobile ? <MobileShell openImport={shared.openImport} onSignedOut={onSignedOut} /> : <DesktopShell {...shared} />}
       {importing && <ImportDialog onClose={() => setImporting(false)} />}
       {settings && <SettingsDialog onClose={() => setSettings(false)} onSignedOut={onSignedOut} />}
       <Toasts />
@@ -80,7 +79,7 @@ function DesktopShell({ openImport, openSettings }: { openImport: () => void; op
 }
 
 export type MobileTab = 'home' | 'projects' | 'chat' | 'build' | 'more';
-export type MobileScreen = MobileTab | 'code' | 'changes' | 'checks' | 'logs' | 'preview' | 'history' | 'ship' | 'database';
+export type MobileScreen = MobileTab | 'code' | 'changes' | 'checks' | 'logs' | 'preview' | 'history' | 'ship' | 'database' | 'agents' | 'connections' | 'projectsettings' | 'security';
 const TABS: Array<{ id: MobileTab; label: string; icon: Parameters<typeof Icon>[0]['name'] }> = [
   { id: 'home', label: 'Home', icon: 'home' },
   { id: 'projects', label: 'Projects', icon: 'project' },
@@ -90,7 +89,7 @@ const TABS: Array<{ id: MobileTab; label: string; icon: Parameters<typeof Icon>[
 ];
 const TITLES: Record<string, string> = { code: 'Code', changes: 'Changes', checks: 'Checks', logs: 'Logs', preview: 'Preview', history: 'History', ship: 'Ship and deploy', database: 'Database' };
 
-function MobileShell({ openImport, openSettings }: { openImport: () => void; openSettings: () => void }) {
+function MobileShell({ openImport, onSignedOut }: { openImport: () => void; onSignedOut: () => void }) {
   const { project, run } = useWorkspace();
   const [screen, setScreen] = useState<MobileScreen>(() => (localStorage.getItem('wb.mobileScreen') as MobileScreen) || 'home');
   const [parent, setParent] = useState<MobileTab>('more');
@@ -104,17 +103,18 @@ function MobileShell({ openImport, openSettings }: { openImport: () => void; ope
     if (fill) setPrefill({ ...fill, nonce: Date.now() });
     go('chat');
   };
-  const needsProject = !['home', 'projects', 'more'].includes(screen);
+  const needsProject = !['home', 'projects', 'more', 'agents', 'connections', 'security'].includes(screen);
   const current: MobileScreen = !project && needsProject ? 'home' : screen;
   const activeTab: MobileTab = TABS.some((t) => t.id === current) ? (current as MobileTab) : parent;
   return (
     <div className="mobile">
       <main className="mobile-view">
-        {current === 'home' && <Home go={go} openChat={openChat} openSettings={openSettings} />}
+        {current === 'home' && <Home go={go} openChat={openChat} />}
         {current === 'projects' && <ProjectsScreen openImport={openImport} onOpened={() => go('home')} />}
         {current === 'chat' && <Chat mobile prefill={prefill} onShowTab={(tab) => go(tab)} />}
         {current === 'build' && <BuildScreen go={go} />}
-        {current === 'more' && <MoreScreen go={go} openSettings={openSettings} />}
+        {current === 'more' && <MoreScreen go={go} />}
+        {isSetupScreen(current) && <SetupScreen id={current} onBack={() => go(parent)} onSignedOut={onSignedOut} />}
         {TITLES[current] && (
           <div className="screen">
             <ScreenHeader title={TITLES[current]} onBack={() => go(parent)} />

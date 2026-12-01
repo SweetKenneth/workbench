@@ -13,25 +13,66 @@ export function useMedia(query: string): boolean {
   return matches;
 }
 
-/** Keeps --kb (keyboard height) current on iOS, where the layout viewport does not shrink. */
+const FIELD = 'input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="hidden"]), textarea, select, [contenteditable="true"]:not(.cm-content)';
+
+/** Scrolls the focused field to the middle of the visible part of its scroll area, so the keyboard never covers it */
+function revealFocused() {
+  const el = document.activeElement as HTMLElement | null;
+  if (!el || !el.matches(FIELD)) return;
+  const visibleBottom = window.visualViewport ? window.visualViewport.offsetTop + window.visualViewport.height : window.innerHeight;
+  let parent = el.parentElement;
+  while (parent && parent !== document.body) {
+    const style = getComputedStyle(parent);
+    if (/(auto|scroll)/.test(style.overflowY) && parent.scrollHeight > parent.clientHeight + 1) {
+      const box = parent.getBoundingClientRect();
+      const top = Math.max(box.top, 0);
+      const bottom = Math.min(box.bottom, visibleBottom);
+      const rect = el.getBoundingClientRect();
+      if (rect.top < top + 12 || rect.bottom > bottom - 12) {
+        const centre = top + (bottom - top) / 2;
+        parent.scrollTop += rect.top + Math.min(rect.height, bottom - top - 24) / 2 - centre;
+      }
+      return;
+    }
+    parent = parent.parentElement;
+  }
+}
+
+/**
+ * Keeps the app inside the part of the screen the iPhone keyboard leaves visible.
+ * Sets --vvh (visible height), --vvtop (how far iOS has slid the page) and --kb (keyboard
+ * height), toggles .kb-open, and scrolls whichever field has focus into view.
+ */
 export function useKeyboardInset() {
   useEffect(() => {
     const vv = window.visualViewport;
-    if (!vv) return;
+    const root = document.documentElement;
+    let wasOpen = false;
     const update = () => {
+      if (!vv) return;
       const inset = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
-      document.documentElement.style.setProperty('--kb', `${Math.round(inset)}px`);
-      document.documentElement.style.setProperty('--vvh', `${Math.round(vv.height)}px`);
-      document.documentElement.classList.toggle('kb-open', inset > 80);
-      // iOS scrolls the layout viewport when a field gains focus; keep the app pinned
-      if (window.scrollY !== 0) window.scrollTo(0, 0);
+      root.style.setProperty('--kb', `${Math.round(inset)}px`);
+      root.style.setProperty('--vvh', `${Math.round(vv.height)}px`);
+      root.style.setProperty('--vvtop', `${Math.round(vv.offsetTop)}px`);
+      const open = inset > 80;
+      root.classList.toggle('kb-open', open);
+      if (open && !wasOpen) window.setTimeout(revealFocused, 60);
+      wasOpen = open;
     };
-    vv.addEventListener('resize', update);
-    vv.addEventListener('scroll', update);
+    const onFocus = (event: FocusEvent) => {
+      if (!(event.target instanceof HTMLElement) || !event.target.matches(FIELD)) return;
+      // Once right away for a keyboard that is already up, again after it finishes sliding in
+      window.setTimeout(revealFocused, 30);
+      window.setTimeout(revealFocused, 380);
+    };
+    vv?.addEventListener('resize', update);
+    vv?.addEventListener('scroll', update);
+    document.addEventListener('focusin', onFocus);
     update();
     return () => {
-      vv.removeEventListener('resize', update);
-      vv.removeEventListener('scroll', update);
+      vv?.removeEventListener('resize', update);
+      vv?.removeEventListener('scroll', update);
+      document.removeEventListener('focusin', onFocus);
     };
   }, []);
 }
@@ -212,4 +253,51 @@ export function usePersistentNumber(key: string, initial: number, min: number, m
     });
   }, [key, min, max]);
   return [value, change];
+}
+
+/** Copies text, falling back to a hidden textarea for browsers that block the async clipboard */
+export async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    /* fall back below */
+  }
+  try {
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.select();
+    area.setSelectionRange(0, text.length);
+    const ok = document.execCommand('copy');
+    area.remove();
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+export function CopyButton({ text, label = 'Copy', className = '' }: { text: string; label?: string; className?: string }) {
+  const [state, setState] = useState<'idle' | 'done' | 'failed'>('idle');
+  const timer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  return (
+    <button
+      type="button"
+      className={`copy-btn ${state} ${className}`}
+      aria-label={state === 'done' ? 'Copied' : label}
+      onClick={async () => {
+        const ok = await copyText(text);
+        setState(ok ? 'done' : 'failed');
+        window.clearTimeout(timer.current);
+        timer.current = window.setTimeout(() => setState('idle'), 1800);
+      }}
+    >
+      <Icon name={state === 'done' ? 'check' : 'copy'} size={14} />
+      <span>{state === 'done' ? 'Copied' : state === 'failed' ? 'Hold to select' : label}</span>
+    </button>
+  );
 }

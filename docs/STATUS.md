@@ -1,6 +1,6 @@
 # Feature status
 
-Checked on 30 November 2026 against Claudable v3.2.1 (commit `321469f`), Claude Code 2.1.332 with Agent SDK 0.3.332, Codex CLI 0.172.0, Node 22 and PostgreSQL 16.
+Checked on 1 December 2026 against Claudable v3.2.1 (commit `321469f`), Claude Code 2.1.332 with Agent SDK 0.3.332, Codex CLI 0.172.0, Node 22 and PostgreSQL 16.
 
 Four labels, used strictly:
 
@@ -18,7 +18,7 @@ What "tested" used as stand-ins, everywhere below: the **model** was a scripted 
 | Private workspace: owner passphrase, sessions, sign-out everywhere | Connected and tested | `e2e.mjs`: 401 without a session, wrong passphrase refused, login works |
 | Every request authenticated, including the event stream, preview pages and preview WebSockets | Connected and tested | `e2e.mjs` and manual curl: API, SSE and preview all answer 401 without the session |
 | CSRF protection (X-Workbench header and Origin check on writes) | Connected and tested | curl: write without the header and cross-origin write both refused |
-| Real backend connection with patch-level check | Connected and tested | gateway refuses to drive an engine without `workbench-1` |
+| Real backend connection with patch-level check | Connected and tested | gateway refuses to drive an engine without `workbench-2` |
 | Import an existing repository with history, working branch, framework and package manager detection | Connected and tested (local bare repo as GitHub) | `e2e.mjs`: Vite, npm and Supabase detected; history kept; `wb/...` branch created |
 | Imported repo never scaffolded, restructured or given files; `.gitignore` untouched; tracked `dist/` stays tracked | Connected and tested | `check-workbench.cjs`, `e2e.mjs` |
 | Chat to code with Claude Code (build mode) | Connected and tested (scripted model) | real CLI edits two files, checkpoint commit lands on the working branch |
@@ -56,6 +56,14 @@ What "tested" used as stand-ins, everywhere below: the **model** was a scripted 
 | Keyboard shortcuts: Cmd+Enter send, Cmd+B sidebar, Cmd+P code, Cmd+Shift+D changes, Cmd+S save | Implemented; not exercised by a test |
 | Code editor with save; owner edits committed separately from agent checkpoints | Connected and tested through the API (`Edit README.md` commit on the working branch); the editor UI itself not exercised by a test |
 | Audit log with a tamper-evident hash chain | Connected and tested (107 entries verified in one run) |
+| Chat: your messages on the right, the agent's on the left, each reply labelled with the agent and the model the engine actually ran (`modelName`), a Copy button on every turn and on code blocks | Connected and tested in the browser build at iPhone size (393 px) against a live run |
+| Chat: the agent's steps folded into one plain sentence ("Read 2 files, changed 1 file and ran 1 command"), with the full list one tap away | Connected and tested against a live run; the engine's temporary "tool starting" messages are replaced by the saved step, so nothing is counted twice |
+| Watch it work: live dock in Chat and a card on Home with the mascot's emote, the current step in plain words and the stages reached (read, plan, write, check). Stages come only from steps the engine reported | Connected and tested against a live run |
+| Plain-English replies (default) or full detail, chosen in Agents and models; Plan answers plain questions without forcing a plan | Connected and tested: the instructions reach the model on every request, checked through the scripted model's `/__system` log. How well a real model follows them has not been tested |
+| Run instructions travel with each message, because Claude Code reuses a resumed session's original system prompt (before this, a Build run in a session that started with Plan was sent Plan instructions; the tool policy still enforced the right mode) | Connected and tested: Plan then Build in one session each received their own instructions |
+| No sideways sliding in chat on a phone; long paths, commands and code wrap | Connected and tested (message list width equals the screen width) |
+| Keyboard: the app stays inside the part of the screen the iPhone keyboard leaves, and the field you tap scrolls into view | Implemented; checked only in a desktop browser at phone size. Not tested on a physical iPhone |
+| Neon glass look from the Command Handler mockups; Agents and models, Connections, This project and Security as their own screens under More | Connected and tested in the browser build at iPhone size and on desktop |
 | SHPBL governance interface | Planned only: the hook runs before every run; the SHPBL adapter itself is not written and is off by default (see docs/SHPBL.md) |
 
 ## Databases (Lovable Cloud to your own Supabase)
