@@ -92,12 +92,20 @@ if [ "$HOME_DEV" = "$ROOT_DEV" ] && [ "$DISK_FREE_GB" -lt 40 ]; then
 fi
 [ "$DISK_FREE_GB" -lt 10 ] && die "only ${DISK_FREE_GB} GB free for Workbench."
 ADD_SWAP=0
+SWAP_GB=4
 if [ "$SWAP_KB" -eq 0 ]; then
-  if [ "$HOME_DEV" != "$ROOT_DEV" ]; then
+  # A build (the engine's Next.js build especially) can briefly need more memory than a 4 GB
+  # server has free next to other jobs. Swap turns that spike into slowness instead of a crash.
+  if [ "$HOME_DEV" != "$ROOT_DEV" ] || [ "$DISK_FREE_GB" -ge 25 ]; then
     ADD_SWAP=1
-    note "No swap: a 4 GB swapfile will be added on Workbench's disk, as a cushion against memory spikes."
+  elif [ "$DISK_FREE_GB" -ge 14 ]; then
+    ADD_SWAP=1
+    SWAP_GB=2
+  fi
+  if [ "$ADD_SWAP" = 1 ]; then
+    note "No swap: a ${SWAP_GB} GB swapfile will be added, so a build can't push your other jobs out of memory."
   else
-    warn "No swap. Consider adding a swapfile so a build spike can't push other jobs out of memory (this script does not change it)."
+    warn "No swap, and too little free disk to add one safely. Builds may run out of memory; attaching a Volume fixes this (docs/SERVER.md)."
   fi
 fi
 
@@ -118,9 +126,10 @@ if [ "${WB_YES:-}" != "1" ]; then
 fi
 
 if [ "$ADD_SWAP" = 1 ]; then
-  SWAPFILE="$(df --output=target "$probe" | tail -1)/swapfile"
+  swap_mount="$(df --output=target "$probe" | tail -1)"
+  SWAPFILE="${swap_mount%/}/swapfile"
   if [ ! -f "$SWAPFILE" ]; then
-    fallocate -l 4G "$SWAPFILE" && chmod 600 "$SWAPFILE" && mkswap -q "$SWAPFILE" >/dev/null
+    fallocate -l "${SWAP_GB}G" "$SWAPFILE" && chmod 600 "$SWAPFILE" && mkswap -q "$SWAPFILE" >/dev/null
   fi
   swapon "$SWAPFILE" 2>/dev/null || true
   grep -q "^$SWAPFILE " /etc/fstab || echo "$SWAPFILE none swap sw,nofail 0 0" >> /etc/fstab
