@@ -969,3 +969,80 @@ input:focus, textarea:focus { border-color: var(--accent); }
 }
 .composer-bar { flex-wrap: nowrap; }
 .model-sheet-grid { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+
+/* Dialogs: drawn on <body>; the actions stay pinned under the scrolling body */
+.dialog-body { flex: 1 1 auto; min-height: 0; -webkit-overflow-scrolling: touch; }
+.dialog-foot { flex: none; display: flex; justify-content: flex-end; align-items: center; gap: 10px; padding: 12px 16px 14px; border-top: 1px solid rgba(168, 138, 255, 0.2); background: rgba(14, 11, 38, 0.7); border-radius: 0 0 var(--r-dialog) var(--r-dialog); }
+.dialog-foot .btn { height: 44px; padding: 0 18px; font-size: 15px; }
+.confirm-btn:not(:disabled) { box-shadow: 0 0 0 2px rgba(63, 224, 160, 0.4), var(--glow-violet); }
+.field input.match { border-color: var(--ok) !important; box-shadow: 0 0 0 3px var(--ok-soft); }
+.phrase-hint { font-size: 12.5px; color: var(--text-3); margin-top: 6px; }
+.phrase-hint.ok { color: var(--ok); font-weight: 600; }
+.approval-summary { list-style: disc; }
+.phrase { font-size: 14px; padding: 2px 8px; color: #fff; background: rgba(138, 99, 255, 0.28); }
+@media (max-width: 820px), (max-height: 500px) and (pointer: coarse) {
+  .scrim { z-index: 300; }
+  .dialog, .dialog.wide { max-height: calc(var(--vvh, 100dvh) - 10px); }
+  .dialog-foot { border-radius: 0; padding-bottom: calc(12px + env(safe-area-inset-bottom)); }
+  .kb-open .dialog-foot { padding-bottom: 12px; }
+  .dialog-foot .btn { flex: 1; }
+  .dialog-foot .btn.ghost { flex: 0 0 auto; }
+}
+@media (max-width: 820px), (max-height: 500px) and (pointer: coarse) {
+  .dialog:has(.dialog-foot) { padding-bottom: 0; }
+}
+
+.screen-error { margin: auto 16px; padding: 18px; border-radius: 18px; background: var(--glass); border: 1px solid rgba(255, 93, 125, 0.45); display: grid; gap: 8px; }
+.screen-error-title { font-weight: 800; font-size: 17px; }
+
+/* Image Studio ------------------------------------------------------------ */
+.studio { padding: 6px 14px 28px; display: grid; gap: 14px; align-content: start; }
+.studio-compose { display: grid; gap: 10px; padding: 12px; border-radius: 20px; background: var(--glass); border: 1px solid rgba(178, 150, 255, 0.45); box-shadow: 0 0 26px rgba(238, 69, 198, 0.18), var(--glass-shadow); }
+.studio-compose textarea { border: 0 !important; background: transparent !important; resize: none; padding: 4px 2px; line-height: 1.45; }
+.style-chips { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; margin: 0 -4px; padding: 0 4px; }
+.style-chips::-webkit-scrollbar { display: none; }
+.style-chip { flex: none; padding: 7px 11px; border-radius: 999px; font-size: 12.5px; font-weight: 650; color: var(--text-2); background: rgba(10, 8, 28, 0.5); border: 1px solid var(--line-2); white-space: nowrap; }
+.style-chip.on { color: #fff; border-color: var(--magenta); background: rgba(238, 69, 198, 0.2); box-shadow: 0 0 14px rgba(238, 69, 198, 0.35); }
+.studio-bar { display: flex; align-items: center; gap: 8px; }
+.studio-bar .btn.primary { height: 40px; padding: 0 18px; }
+.studio-working { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 18px; background: var(--glass); border: 1px solid rgba(178, 150, 255, 0.45); }
+.studio-working .mascot.sm { width: 56px; }
+.studio-empty { text-align: center; padding: 18px 8px; }
+.gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+.tile { position: relative; aspect-ratio: 1; border-radius: 16px; overflow: hidden; border: 1px solid var(--glass-line); background: var(--raised); }
+.tile img { width: 100%; height: 100%; object-fit: cover; display: block; transition: transform 0.25s var(--ease); }
+.tile:active img { transform: scale(0.97); }
+.tile-saved { position: absolute; left: 6px; bottom: 6px; font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 999px; background: rgba(6, 30, 22, 0.8); color: var(--ok); border: 1px solid rgba(63, 224, 160, 0.5); }
+.sheet-image { width: 100%; border-radius: 14px; display: block; border: 1px solid var(--glass-line); }
+.sheet-prompt { margin: 10px 0 8px; color: var(--text-2); }
+.studio-connect { gap: 12px; }
+.studio-connect-head { display: flex; gap: 12px; align-items: center; }
+.studio-connect-head .mascot.sm { width: 64px; flex: none; }
+.screen-sub { font-size: 18px; font-weight: 800; }
+a.copy-btn { text-decoration: none; }
+.pr-link { margin-top: 10px; text-decoration: none; }
+
+/* Working screens on glass: Ship, Database and FAILSAFE, Logs, Changes, Checks */
+.ship, .database { padding: 6px 0 28px; }
+.ship-step {
+  margin: 0 14px 12px; padding: 14px; border-radius: 18px; border: 1px solid var(--glass-line); border-bottom: 1px solid var(--glass-line);
+  background: var(--glass); box-shadow: var(--glass-shadow);
+}
+.ship-step h3 { font-size: 15px; font-weight: 750; margin-bottom: 10px; }
+.ship-step h3 svg { color: var(--accent-2); filter: drop-shadow(0 0 6px rgba(155, 77, 255, 0.6)); }
+.ship-step .kv { padding: 10px 12px; border-radius: 12px; background: rgba(10, 8, 28, 0.45); }
+.panel-bar { background: rgba(14, 11, 38, 0.7); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); border-bottom-color: rgba(168, 138, 255, 0.18); }
+.logs .terminal { margin: 10px 12px 18px; border-radius: 16px; background: rgba(6, 5, 18, 0.75); border: 1px solid var(--glass-line); min-height: 220px; }
+.terminal .err { color: #ff93a9; }
+.diff { padding: 12px; gap: 12px; }
+.diff-file { border-radius: 16px; border-color: var(--glass-line); background: rgba(8, 6, 22, 0.7); }
+.diff-head { background: rgba(40, 32, 90, 0.55); }
+.check-result { margin: 10px 14px; padding: 14px; border-radius: 16px; background: var(--glass); border: 1px solid var(--glass-line); }
+.build-checks { border-top: 0; margin-top: 6px; }
+.timeline li.head .tl-dot { box-shadow: 0 0 0 3px var(--accent-soft), 0 0 14px rgba(155, 77, 255, 0.8); }
+.tl-row:hover, .tl-row:active { background: rgba(40, 32, 90, 0.45); }
+.inspection { background: rgba(10, 8, 28, 0.5); border: 1px solid var(--glass-line); }
+.fs-prompt { border-color: var(--glass-line); }
+.deploy-list li { border-bottom-color: rgba(168, 138, 255, 0.14); }
+.source-list li { border-bottom-color: rgba(168, 138, 255, 0.14); }
+.output-pane .ship-step { margin-left: 12px; margin-right: 12px; }

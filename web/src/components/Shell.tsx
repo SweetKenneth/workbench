@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useWorkspace } from '../store';
 import { Icon } from '../icons';
-import { Resizer, useMedia, usePersistentNumber } from './ui';
+import { Resizer, ScreenBoundary, useMedia, usePersistentNumber } from './ui';
 import { Sidebar } from './Sidebar';
 import { Chat } from './Chat';
 import { Output, type OutputTab } from './Output';
@@ -32,6 +32,15 @@ function DesktopShell({ openImport, openSettings }: { openImport: () => void; op
   const [right, resizeRight] = usePersistentNumber('wb.rightWidth', Math.round(window.innerWidth * 0.42), 360, Math.round(window.innerWidth * 0.68));
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem('wb.sidebar') === 'closed');
   const [tab, setTab] = useState<OutputTab>('preview');
+  useEffect(() => {
+    const onNavigate = (event: Event) => {
+      const screen = (event as CustomEvent<string>).detail;
+      if (['agents', 'connections', 'projectsettings', 'security'].includes(screen)) openSettings();
+      else setTab(screen as OutputTab);
+    };
+    window.addEventListener('wb:navigate', onNavigate);
+    return () => window.removeEventListener('wb:navigate', onNavigate);
+  }, [openSettings]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const mod = event.metaKey || event.ctrlKey;
@@ -72,14 +81,14 @@ function DesktopShell({ openImport, openSettings }: { openImport: () => void; op
       </section>
       <Resizer side="right" onResize={resizeRight} />
       <section className="pane output-pane">
-        <Output tab={tab} onTab={setTab} />
+        <ScreenBoundary resetKey={tab}><Output tab={tab} onTab={setTab} /></ScreenBoundary>
       </section>
     </div>
   );
 }
 
 export type MobileTab = 'home' | 'projects' | 'chat' | 'build' | 'more';
-export type MobileScreen = MobileTab | 'code' | 'changes' | 'checks' | 'logs' | 'preview' | 'history' | 'ship' | 'database' | 'agents' | 'connections' | 'projectsettings' | 'security';
+export type MobileScreen = MobileTab | 'code' | 'changes' | 'checks' | 'logs' | 'preview' | 'history' | 'ship' | 'database' | 'studio' | 'agents' | 'connections' | 'projectsettings' | 'security';
 const TABS: Array<{ id: MobileTab; label: string; icon: Parameters<typeof Icon>[0]['name'] }> = [
   { id: 'home', label: 'Home', icon: 'home' },
   { id: 'projects', label: 'Projects', icon: 'project' },
@@ -87,7 +96,7 @@ const TABS: Array<{ id: MobileTab; label: string; icon: Parameters<typeof Icon>[
   { id: 'build', label: 'Build', icon: 'hammer' },
   { id: 'more', label: 'More', icon: 'more' },
 ];
-const TITLES: Record<string, string> = { code: 'Code', changes: 'Changes', checks: 'Checks', logs: 'Logs', preview: 'Preview', history: 'History', ship: 'Ship and deploy', database: 'Database' };
+const TITLES: Record<string, string> = { code: 'Code', changes: 'Changes', checks: 'Checks', logs: 'Logs', preview: 'Preview', history: 'History', ship: 'Ship and deploy', database: 'Database', studio: 'Image Studio' };
 
 function MobileShell({ openImport, onSignedOut }: { openImport: () => void; onSignedOut: () => void }) {
   const { project, run } = useWorkspace();
@@ -99,6 +108,11 @@ function MobileShell({ openImport, onSignedOut }: { openImport: () => void; onSi
     setScreen(next);
     try { localStorage.setItem('wb.mobileScreen', next); } catch { /* private mode */ }
   };
+  useEffect(() => {
+    const onNavigate = (event: Event) => go((event as CustomEvent<string>).detail as MobileScreen);
+    window.addEventListener('wb:navigate', onNavigate);
+    return () => window.removeEventListener('wb:navigate', onNavigate);
+  });
   const openChat = (fill?: { text: string; mode: 'plan' | 'build' }) => {
     if (fill) setPrefill({ ...fill, nonce: Date.now() });
     go('chat');
@@ -109,6 +123,7 @@ function MobileShell({ openImport, onSignedOut }: { openImport: () => void; onSi
   return (
     <div className="mobile">
       <main className="mobile-view">
+        <ScreenBoundary resetKey={current}>
         {current === 'home' && <Home go={go} openChat={openChat} />}
         {current === 'projects' && <ProjectsScreen openImport={openImport} onOpened={() => go('home')} />}
         {current === 'chat' && <Chat mobile prefill={prefill} onShowTab={(tab) => go(tab)} />}
@@ -121,6 +136,7 @@ function MobileShell({ openImport, onSignedOut }: { openImport: () => void; onSi
             <div className="screen-body"><Output tab={current as OutputTab} onTab={(tab) => go(tab)} mobile /></div>
           </div>
         )}
+        </ScreenBoundary>
       </main>
       <nav className="tabbar" aria-label="Views">
         {TABS.map((tab) => (

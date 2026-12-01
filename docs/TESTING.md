@@ -38,6 +38,8 @@ WORKBENCH_DATA_DIR=/tmp/wbtest/gateway-data WORKBENCH_GIT_HOST=file:///tmp/wbtes
 # 4. Suites
 node scripts/test/e2e.mjs
 node scripts/test/e2e-database.mjs <projectId> /tmp/wbtest/db   # needs the fixtures described in the script header
+# Image Studio against a stand-in Cloudflare API (start the gateway with WORKBENCH_CLOUDFLARE_API=http://127.0.0.1:4610)
+node scripts/test/e2e-images.mjs <projectId>
 ```
 
 `WORKBENCH_AGENT_ENV_PASSTHROUGH`, `WORKBENCH_GIT_HOST` and `WORKBENCH_TEST_ALLOW_LOCAL_DB` exist for tests. Do not set them on the real machine.

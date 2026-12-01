@@ -28,6 +28,8 @@ import { followEngineEvents } from './engine.js';
 import { captureInfo, copySecrets, copyStorage, endCapture, planSecretsCopy, planStorageCopy, readEverything, setFunctionUrl, startCapture, verifyStorage } from './capture.js';
 import { deployableFunctions, deployFunctions, planDeploy } from './functions-deploy.js';
 import path from 'node:path';
+import fs from 'node:fs';
+import { cloudflareStatus, connectCloudflare, deleteImage, generateImage, imageFile, listImages, saveImageToProject } from './images.js';
 
 type Ctx = { req: IncomingMessage; res: ServerResponse; params: Record<string, string>; query: URLSearchParams; principal: Principal };
 type Handler = (ctx: Ctx) => Promise<unknown> | unknown;
@@ -60,6 +62,7 @@ route('GET', '/api/v1/system/status', async () => {
     connections: {
       github: secretInfo('github.token'),
       vercel: { ...secretInfo('vercel.token'), teamId: readSetting('vercel.teamId') },
+      cloudflare: cloudflareStatus(),
     },
     governance: governanceInfo(),
     limits: { runMaxMinutes: config.runMaxMinutes, autoRepairDefault: config.autoRepairDefault, workingBranchPrefix: config.workingBranchPrefix, protectedBranches: config.protectedBranches },
@@ -297,6 +300,28 @@ route('PUT', '/api/v1/projects/:id/file', async (ctx) => {
   audit({ action: 'file.save', projectId: id, outcome: 'ok', detail: { path: filePath, bytes: body.content.length, commit } });
   return { ...(result as Record<string, unknown>), commit };
 });
+/* ------------------------------------------------------------ image studio */
+
+route('PUT', '/api/v1/settings/connections/cloudflare', async ({ req }) => {
+  const body = await readJson(req);
+  return connectCloudflare(body.accountId, body.token === null ? null : body.token);
+});
+route('GET', '/api/v1/projects/:id/images', (ctx) => ({ images: listImages(pid(ctx)), connection: cloudflareStatus() }));
+route('POST', '/api/v1/projects/:id/images', async (ctx) => {
+  const body = await readJson(ctx.req, 16 * 1024);
+  return { image: await generateImage(pid(ctx), body.prompt, body.steps) };
+});
+route('GET', '/api/v1/projects/:id/images/:image', (ctx) => {
+  const file = imageFile(pid(ctx), ctx.params.image);
+  ctx.res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Content-Length': fs.statSync(file).size, 'Cache-Control': 'private, max-age=31536000, immutable' });
+  fs.createReadStream(file).pipe(ctx.res);
+}, true);
+route('POST', '/api/v1/projects/:id/images/:image/save', async (ctx) => {
+  const id = pid(ctx);
+  const body = await readJson(ctx.req);
+  return saveImageToProject(id, ctx.params.image, body.path, body.overwrite === true, Boolean(activeRun(id)));
+});
+route('DELETE', '/api/v1/projects/:id/images/:image', (ctx) => deleteImage(pid(ctx), ctx.params.image));
 route('GET', '/api/v1/projects/:id/search', (ctx) => engine(`/api/repo/${pid(ctx)}/search`, { query: { q: str(ctx.query.get('q'), 'q', { max: 200 }) } }));
 
 /* --------------------------------------------------------------------- git */
@@ -371,7 +396,7 @@ route('POST', '/api/v1/projects/:id/git/push/approval', async (ctx) => {
     `${status.ahead} commit(s) ahead of ${meta.baseBranch}. Head ${status.head?.slice(0, 7)}.`,
     'Plain push only: if GitHub has commits this workspace lacks, the push is refused and nothing is overwritten.',
     `${meta.repo!.defaultBranch} is not touched. Merging stays on GitHub.`,
-  ], `push ${branch}`);
+  ], 'push');
 });
 route('POST', '/api/v1/projects/:id/git/push', async (ctx) => {
   const id = pid(ctx);
@@ -476,7 +501,7 @@ route('POST', '/api/v1/projects/:id/vercel/deploy/approval', async (ctx) => {
   const summary = target === 'production'
     ? [`PRODUCTION deploy of ${meta.repo!.fullName}@${ref} to Vercel project ${meta.vercel!.projectName}.`, `Production ships ${ref} exactly as it is on GitHub: merge your pull request there first.`, 'Live visitors get this build as soon as it is ready.']
     : [`Preview deploy of ${meta.repo!.fullName}@${ref} to Vercel project ${meta.vercel!.projectName}.`, 'Creates a separate preview URL. Production is not affected.'];
-  return requestApproval(target === 'production' ? 'vercel.deploy_production' : 'vercel.deploy_preview', id, { ref, target }, summary, target === 'production' ? `deploy ${meta.vercel!.projectName} to production` : `deploy ${ref}`);
+  return requestApproval(target === 'production' ? 'vercel.deploy_production' : 'vercel.deploy_preview', id, { ref, target }, summary, target === 'production' ? `deploy ${meta.vercel!.projectName} to production` : 'deploy preview');
 });
 route('POST', '/api/v1/projects/:id/vercel/deploy', async (ctx) => {
   const id = pid(ctx);

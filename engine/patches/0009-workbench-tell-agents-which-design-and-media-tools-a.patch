@@ -1,0 +1,92 @@
+From caaaa2cd3dd30c3b508ce78098f09cd5f3505477 Mon Sep 17 00:00:00 2001
+From: Workbench <workbench@localhost>
+Date: Tue, 1 Dec 2026 02:51:20 -0600
+Subject: [PATCH] workbench: tell agents which design and media tools are
+ installed
+
+Lists ImageMagick, ffmpeg, cwebp, pngquant, optipng, jpegoptim, rsvg-convert,
+potrace, exiftool and rg when they are on PATH, in the per-request run
+instructions, so agents use them instead of installing packages.
+---
+ lib/workbench/policy.ts  | 34 +++++++++++++++++++++++++++++++++-
+ lib/workbench/version.ts |  3 ++-
+ 2 files changed, 35 insertions(+), 2 deletions(-)
+
+diff --git a/lib/workbench/policy.ts b/lib/workbench/policy.ts
+index f6faf5a..76791d3 100644
+--- a/lib/workbench/policy.ts
++++ b/lib/workbench/policy.ts
+@@ -11,6 +11,7 @@
+  */
+ 
+ import { spawnSync } from 'child_process';
++import fs from 'fs';
+ import path from 'path';
+ 
+ export type RunMode = 'plan' | 'build';
+@@ -150,13 +151,44 @@ export const REPLY_STYLE_INSTRUCTIONS = `HOW TO REPLY. The owner usually reads y
+  * that change from run to run (plan or build, reply style) have to travel with the message.
+  */
+ export function runInstructionsBlock(mode: RunMode, style: ReplyStyle = 'friendly'): string {
++  const tools = machineToolsLine();
+   return `<workbench-run-instructions>
+ These instructions apply to this request and replace any run-mode or reply-style instructions given earlier in this conversation.
+ 
+-${modeInstructions(mode, style)}
++${modeInstructions(mode, style)}${tools ? `\n\n${tools}` : ''}
+ </workbench-run-instructions>`;
+ }
+ 
++/* ------------------------------------------------------------------ machine tools */
++
++const MACHINE_TOOLS: Array<{ bins: string[]; label: string }> = [
++  { bins: ['magick', 'convert'], label: 'ImageMagick (resize, crop, convert, composite images)' },
++  { bins: ['ffmpeg'], label: 'ffmpeg (video and audio)' },
++  { bins: ['cwebp'], label: 'cwebp (WebP)' },
++  { bins: ['pngquant'], label: 'pngquant (PNG compression)' },
++  { bins: ['optipng'], label: 'optipng' },
++  { bins: ['jpegoptim'], label: 'jpegoptim (JPEG compression)' },
++  { bins: ['rsvg-convert'], label: 'rsvg-convert (SVG to PNG)' },
++  { bins: ['potrace'], label: 'potrace (trace bitmaps to SVG)' },
++  { bins: ['exiftool'], label: 'exiftool (image metadata)' },
++  { bins: ['rg'], label: 'rg (fast search)' },
++];
++let machineToolsCache: string | null = null;
++
++/** One line naming the design and media tools installed on this machine, found once on PATH */
++export function machineToolsLine(): string {
++  if (machineToolsCache !== null) return machineToolsCache;
++  const dirs = String(process.env.PATH ?? '').split(path.delimiter).filter(Boolean);
++  const has = (bin: string) => dirs.some((dir) => {
++    try { return fs.statSync(path.join(dir, bin)).isFile(); } catch { return false; }
++  });
++  const found = MACHINE_TOOLS.filter((tool) => tool.bins.some(has)).map((tool) => tool.label);
++  machineToolsCache = found.length
++    ? `Tools installed on this machine that you can run for images and media: ${found.join('; ')}. Use them instead of installing packages. Optimize images you add to the project for the web.`
++    : '';
++  return machineToolsCache;
++}
++
+ /** The run-mode instructions an agent gets, in the owner's chosen reply style */
+ export function modeInstructions(mode: RunMode, style: ReplyStyle = 'friendly'): string {
+   if (style === 'detailed') return mode === 'plan' ? PLAN_MODE_INSTRUCTIONS : BUILD_MODE_INSTRUCTIONS;
+diff --git a/lib/workbench/version.ts b/lib/workbench/version.ts
+index 505003c..986fa50 100644
+--- a/lib/workbench/version.ts
++++ b/lib/workbench/version.ts
+@@ -1,5 +1,5 @@
+ /** Workbench patch level. The gateway requires this exact value. */
+-export const WORKBENCH_PATCH_LEVEL = 'workbench-2';
++export const WORKBENCH_PATCH_LEVEL = 'workbench-3';
+ 
+ export const WORKBENCH_SAFEGUARDS = [
+   'run-modes:plan-readonly,build',
+@@ -11,4 +11,5 @@ export const WORKBENCH_SAFEGUARDS = [
+   'preview:loopback',
+   'models:detected',
+   'run-instructions:per-message',
++  'machine-tools:listed',
+ ] as const;
+-- 
+2.43.0
+

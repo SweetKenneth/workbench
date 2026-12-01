@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { get, pollJob, post } from '../api';
 import { useWorkspace } from '../store';
 import { Icon } from '../icons';
-import { timeAgo, useApproval } from './ui';
+import { navigate, timeAgo, useApproval } from './ui';
 
 export function Ship() {
   const { projectId, project, git, refreshGit, notify, status, revision, run, refreshProject } = useWorkspace();
@@ -13,6 +13,9 @@ export function Ship() {
   const [jobLog, setJobLog] = useState<string[]>([]);
   const [busy, setBusy] = useState('');
   const [prTitle, setPrTitle] = useState('');
+  const [branchName, setBranchName] = useState<string | null>(null);
+  const [pr, setPr] = useState<{ number: number; url: string } | null>(null);
+  const { runs } = useWorkspace();
 
   useEffect(() => {
     if (!projectId) return;
@@ -73,22 +76,34 @@ export function Ship() {
           <dl className="kv">
             <dt>Working branch</dt><dd><code>{git.branch}</code>{git.isProtected && <span className="bad small"> protected</span>}</dd>
             <dt>Base</dt><dd><code>{git.base ?? project.repo.defaultBranch}</code>, {git.ahead} commit{git.ahead === 1 ? '' : 's'} ahead{git.behind ? `, ${git.behind} behind` : ''}</dd>
-            <dt>On GitHub</dt><dd>{git.upstream ? (git.unpushed ? `${git.unpushed} commit(s) not pushed yet` : 'Up to date') : 'Not pushed yet'}</dd>
+            <dt>On GitHub</dt><dd>{git.upstream ? (git.unpushed ? `${git.unpushed} ${git.unpushed === 1 ? 'commit' : 'commits'} waiting to push` : 'Up to date') : 'Not pushed yet'}</dd>
           </dl>
         ) : <p className="muted">Reading git status…</p>}
         <div className="row-actions">
-          <button className="btn primary" disabled={!git || git.isProtected || git.ahead === 0 || Boolean(busy) || Boolean(run) || !githubConnected} onClick={() => void push()}>
-            <Icon name="upload" size={15} /> Push branch
-          </button>
-          <button
-            className="btn"
-            disabled={Boolean(busy) || Boolean(run)}
-            onClick={async () => {
-              const label = window.prompt('Name the new working branch', 'next-change');
-              if (label === null) return;
+          {githubConnected ? (
+            <button className="btn primary" disabled={!git || git.isProtected || git.ahead === 0 || Boolean(busy) || Boolean(run)} onClick={() => void push()}>
+              <Icon name="upload" size={15} /> Push branch
+            </button>
+          ) : (
+            <button className="btn primary" onClick={() => navigate('connections')}>
+              <Icon name="github" size={15} /> Connect GitHub to push
+            </button>
+          )}
+          {branchName === null && (
+            <button className="btn" disabled={Boolean(busy) || Boolean(run)} onClick={() => setBranchName('next-change')}>
+              <Icon name="branch" size={15} /> New working branch
+            </button>
+          )}
+        </div>
+        {branchName !== null && (
+          <form
+            className="inline-form"
+            onSubmit={async (event) => {
+              event.preventDefault();
               try {
-                const result = await post(`/api/v1/projects/${projectId}/git/branch`, { label });
+                const result = await post(`/api/v1/projects/${projectId}/git/branch`, { label: branchName.trim() || 'next-change' });
                 notify(`Started ${result.branch} from ${result.from}`, 'success');
+                setBranchName(null);
                 await refreshGit();
                 await refreshProject();
               } catch (error) {
@@ -96,10 +111,12 @@ export function Ship() {
               }
             }}
           >
-            New working branch
-          </button>
-        </div>
-        {!githubConnected && <p className="muted small">Connect GitHub in Settings to push.</p>}
+            <input value={branchName} onChange={(e) => setBranchName(e.target.value)} placeholder="What's this branch for?" autoCapitalize="off" autoCorrect="off" enterKeyHint="go" autoFocus aria-label="New branch name" />
+            <button className="btn primary" type="submit">Start branch</button>
+            <button className="btn ghost" type="button" onClick={() => setBranchName(null)}>Cancel</button>
+          </form>
+        )}
+        {git?.ahead === 0 && githubConnected && <p className="muted small">Nothing to push yet. Builds add commits to this branch.</p>}
         <p className="muted small">Pushes never force and never touch {project.repo.defaultBranch}. Merging happens on GitHub.</p>
         {lastPush?.compareUrl && <a className="link" href={lastPush.compareUrl} target="_blank" rel="noreferrer">Compare on GitHub</a>}
       </section>
@@ -107,15 +124,16 @@ export function Ship() {
       <section className="ship-step">
         <h3><Icon name="github" size={16} /> Pull request</h3>
         <div className="inline-form">
-          <input placeholder="Pull request title" value={prTitle} onChange={(e) => setPrTitle(e.target.value)} />
+          <input placeholder={runs[0]?.prompt ? `e.g. ${runs[0].prompt.slice(0, 60)}` : 'Pull request title'} value={prTitle} onChange={(e) => setPrTitle(e.target.value)} />
           <button
             className="btn"
-            disabled={!pushed || !prTitle.trim() || Boolean(busy)}
+            disabled={!pushed || !(prTitle.trim() || runs[0]?.prompt) || Boolean(busy)}
             onClick={async () => {
               try {
-                const pr = await post(`/api/v1/projects/${projectId}/git/pull-request`, { title: prTitle.trim(), body: '' });
-                notify(`Draft pull request #${pr.number} ready`, 'success');
-                window.open(pr.url, '_blank', 'noopener');
+                const title = (prTitle.trim() || runs[0]?.prompt || '').slice(0, 200);
+                const created = await post(`/api/v1/projects/${projectId}/git/pull-request`, { title, body: '' });
+                setPr({ number: created.number, url: created.url });
+                notify(`Draft pull request #${created.number} ready`, 'success');
               } catch (error) {
                 notify((error as Error).message, 'error');
               }
@@ -125,12 +143,16 @@ export function Ship() {
           </button>
         </div>
         {!pushed && <p className="muted small">Push the branch first.</p>}
+        {pr && <a className="btn wide pr-link" href={pr.url} target="_blank" rel="noreferrer"><Icon name="external" size={15} /> Open pull request #{pr.number} on GitHub</a>}
       </section>
 
       <section className="ship-step">
         <h3><Icon name="ship" size={16} /> Vercel</h3>
         {!vercelConnected ? (
-          <p className="muted small">Connect Vercel in Settings to deploy previews from your working branch.</p>
+          <div>
+            <p className="muted small">Connect Vercel to deploy previews from your working branch.</p>
+            <div className="row-actions"><button className="btn" onClick={() => navigate('connections')}>Connect Vercel</button></div>
+          </div>
         ) : !vercel?.linked ? (
           <div>
             <p className="muted small">Link this project to the Vercel project that builds {project.repo.fullName}.</p>

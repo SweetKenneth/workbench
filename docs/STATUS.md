@@ -18,7 +18,7 @@ What "tested" used as stand-ins, everywhere below: the **model** was a scripted 
 | Private workspace: owner passphrase, sessions, sign-out everywhere | Connected and tested | `e2e.mjs`: 401 without a session, wrong passphrase refused, login works |
 | Every request authenticated, including the event stream, preview pages and preview WebSockets | Connected and tested | `e2e.mjs` and manual curl: API, SSE and preview all answer 401 without the session |
 | CSRF protection (X-Workbench header and Origin check on writes) | Connected and tested | curl: write without the header and cross-origin write both refused |
-| Real backend connection with patch-level check | Connected and tested | gateway refuses to drive an engine without `workbench-2` |
+| Real backend connection with patch-level check | Connected and tested | gateway refuses to drive an engine without `workbench-3` |
 | Import an existing repository with history, working branch, framework and package manager detection | Connected and tested (local bare repo as GitHub) | `e2e.mjs`: Vite, npm and Supabase detected; history kept; `wb/...` branch created |
 | Imported repo never scaffolded, restructured or given files; `.gitignore` untouched; tracked `dist/` stays tracked | Connected and tested | `check-workbench.cjs`, `e2e.mjs` |
 | Chat to code with Claude Code (build mode) | Connected and tested (scripted model) | real CLI edits two files, checkpoint commit lands on the working branch |
@@ -64,6 +64,11 @@ What "tested" used as stand-ins, everywhere below: the **model** was a scripted 
 | No sideways sliding in chat on a phone; long paths, commands and code wrap | Connected and tested (message list width equals the screen width) |
 | Keyboard: the app stays inside the part of the screen the iPhone keyboard leaves, and the field you tap scrolls into view | Implemented; checked only in a desktop browser at phone size. Not tested on a physical iPhone |
 | Neon glass look from the Command Handler mockups; Agents and models, Connections, This project and Security as their own screens under More | Connected and tested in the browser build at iPhone size and on desktop |
+| Image Studio: describe an image, pick a look, get it in seconds, save it into the project as its own commit. Uses Cloudflare Workers AI (FLUX.1 schnell) on Cloudflare's free daily allowance with your own account and token | Implemented, awaiting credentials: tested end to end against a stand-in Cloudflare API (connect, create, daily limit message, unsafe save paths refused, save and Replace, delete; 7 checks). Not yet run against the real Cloudflare API |
+| Design and media tools on the server (ImageMagick, ffmpeg, cwebp, pngquant, optipng, jpegoptim, rsvg-convert, potrace, exiftool, ripgrep), and the agents are told which ones are installed | Connected and tested: the run instructions list only tools found on the machine, checked through the scripted model's log. The installer step has not run on the real server yet |
+| Confirmations: a short phrase (`push`, `deploy preview`), capitals and dash styles ignored, a confirm button pinned above the iPhone keyboard, Enter or Go also confirms. Production deploys still need the full project phrase | Connected and tested at iPhone size (push confirmed by button and by Enter) |
+| Push rejection explained in plain words; Ship links straight to the new pull request and to Connections when GitHub or Vercel is missing | Connected and tested |
+| A screen that crashes shows "Try again" instead of a blank app (fixed the Logs screen crash that caused this) | Connected and tested: all phone screens and desktop tabs opened with no page errors and no failed requests |
 | SHPBL governance interface | Planned only: the hook runs before every run; the SHPBL adapter itself is not written and is off by default (see docs/SHPBL.md) |
 
 ## Databases (Lovable Cloud to your own Supabase)
@@ -120,3 +125,4 @@ What "tested" used as stand-ins, everywhere below: the **model** was a scripted 
 | More than ten simultaneous previews | Requires backend implementation (one proxy port each, range is configurable) |
 | Separate planning and building agents | Planned only: the run model has a stage assignment slot for it |
 | Push notifications to the phone when a run finishes | Planned only |
+| Video and music generation | Not built: no free API exists for either today (see the note in docs/SERVER.md) |

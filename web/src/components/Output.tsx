@@ -8,9 +8,10 @@ import { Logs } from './Logs';
 import { History } from './History';
 import { Ship } from './Ship';
 import { Database } from './Database';
+import { Studio } from './Studio';
 import { Empty } from './ui';
 
-export type OutputTab = 'preview' | 'code' | 'changes' | 'checks' | 'logs' | 'history' | 'ship' | 'database';
+export type OutputTab = 'preview' | 'code' | 'changes' | 'checks' | 'logs' | 'history' | 'ship' | 'database' | 'studio';
 
 const TABS: Array<{ id: OutputTab; label: string; icon: IconName }> = [
   { id: 'preview', label: 'Preview', icon: 'preview' },
@@ -21,6 +22,7 @@ const TABS: Array<{ id: OutputTab; label: string; icon: IconName }> = [
   { id: 'history', label: 'History', icon: 'history' },
   { id: 'ship', label: 'Ship', icon: 'ship' },
   { id: 'database', label: 'Database', icon: 'database' },
+  { id: 'studio', label: 'Images', icon: 'image' },
 ];
 
 export function Output({ tab, onTab, mobile }: { tab: OutputTab; onTab: (tab: OutputTab) => void; mobile?: boolean }) {
@@ -57,6 +59,7 @@ export function Output({ tab, onTab, mobile }: { tab: OutputTab; onTab: (tab: Ou
         {tab === 'history' && <History />}
         {tab === 'ship' && <Ship />}
         {tab === 'database' && <Database />}
+        {tab === 'studio' && <Studio />}
       </div>
     </div>
   );

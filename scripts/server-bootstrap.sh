@@ -142,6 +142,16 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq git curl ca-certificates openssl jq xz-utils unzip zip build-essential python3 sudo >/dev/null
 
+# Design and media tools the agents can use: convert and resize images (ImageMagick), video and
+# audio (ffmpeg), WebP, PNG and JPEG compression, SVG to PNG, bitmap to SVG tracing, image
+# metadata, and fast code search. Each is optional: one missing package never stops the install.
+missing=()
+for pkg in imagemagick ffmpeg webp pngquant optipng jpegoptim librsvg2-bin potrace libimage-exiftool-perl ripgrep; do
+  apt-get install -y -qq "$pkg" >/dev/null 2>&1 || missing+=("$pkg")
+done
+[ "${#missing[@]}" -eq 0 ] && note "Design and media tools ready (ImageMagick, ffmpeg, WebP, pngquant, optipng, jpegoptim, rsvg-convert, potrace, exiftool, ripgrep)." \
+  || warn "Skipped tools this system does not offer: ${missing[*]}"
+
 # PostgreSQL 17 client tools for database moves. pg_restore must be at least as new as the
 # database that made the dump (Supabase projects run PostgreSQL 15 to 17). They come from the
 # PostgreSQL project's repository, pinned low so it never upgrades anything else on this server.

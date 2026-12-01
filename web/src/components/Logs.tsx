@@ -27,7 +27,9 @@ export function Logs() {
     };
   }, [projectId, source, preview.status]);
 
-  useEffect(() => end.current?.scrollIntoView({ block: 'end' }), [lines, jobs]);
+  useEffect(() => {
+    end.current?.scrollIntoView({ block: 'end' });
+  }, [lines, jobs]);
   const jobList = Object.values(jobs).reverse();
 
   return (
@@ -41,7 +43,7 @@ export function Logs() {
       </div>
       <div className="terminal" role="log">
         {source === 'preview' ? (
-          lines.length ? lines.map((line, index) => <div key={index} className={/error|failed|ERR!/i.test(line) ? 'err' : ''}>{line}</div>) : <div className="muted">No dev server output yet.</div>
+          lines.length ? lines.map((line, index) => <div key={index} className={/error|failed|ERR!/i.test(line) ? 'err' : ''}>{line}</div>) : <div className="muted">No dev server output yet. Open Preview to start the app, and anything it prints shows up here.</div>
         ) : jobList.length ? (
           jobList.map((job) => (
             <div key={job.id} className="job-block">

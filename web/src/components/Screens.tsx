@@ -65,6 +65,9 @@ const WORKSPACE: MenuItem[] = [
   { id: 'history', label: 'History', hint: 'Checkpoints and restore', icon: 'history', tint: 'magenta', needsProject: true },
   { id: 'logs', label: 'Logs', hint: 'Dev server and jobs', icon: 'terminal', tint: 'slate', needsProject: true },
 ];
+const CREATE: MenuItem[] = [
+  { id: 'studio', label: 'Image Studio', hint: 'Make images free with AI and save them into the app', icon: 'image', tint: 'magenta', needsProject: true },
+];
 const SHIP: MenuItem[] = [
   { id: 'ship', label: 'Ship and deploy', hint: 'Branch, push, pull request, Vercel', icon: 'rocket', tint: 'ember', needsProject: true },
   { id: 'database', label: 'Database and FAILSAFE', hint: 'Move and back up the backend', icon: 'database', tint: 'ok', needsProject: true },
@@ -77,7 +80,7 @@ export function MoreScreen({ go }: { go: (screen: MobileScreen) => void }) {
   const signedIn = (['claude', 'codex'] as const).filter((agent) => agents[agent]?.signedIn).map((agent) => (agent === 'claude' ? 'Claude' : 'Codex'));
   const setup: MenuItem[] = [
     { id: 'agents', label: 'Agents and models', hint: signedIn.length ? `${signedIn.join(' and ')} signed in` : 'No agent signed in yet', icon: 'sparkle', tint: 'violet' },
-    { id: 'connections', label: 'Connections', hint: `GitHub ${connections.github?.set ? '✓' : '✕'}, Vercel ${connections.vercel?.set ? '✓' : '✕'}`, icon: 'github', tint: 'azure' },
+    { id: 'connections', label: 'Connections', hint: `GitHub ${connections.github?.set ? '✓' : '✕'}, Vercel ${connections.vercel?.set ? '✓' : '✕'}, Cloudflare ${connections.cloudflare?.set ? '✓' : '✕'}`, icon: 'github', tint: 'azure' },
     { id: 'projectsettings', label: 'This project', hint: 'Auto repair and detected setup', icon: 'tune', tint: 'cyan', needsProject: true },
     { id: 'security', label: 'Security', hint: 'Devices, sign out, audit log', icon: 'lock', tint: 'slate' },
   ];
@@ -121,6 +124,7 @@ export function MoreScreen({ go }: { go: (screen: MobileScreen) => void }) {
             <span className={`status-chip ${status?.engine?.ok ? 'ok' : 'bad'}`}>{status?.engine?.ok ? '● Online' : '● Offline'}</span>
           </div>
         )}
+        {menu('Create', CREATE)}
         {menu('Workspace', WORKSPACE)}
         {menu('Ship', SHIP)}
         {menu('Setup', setup)}

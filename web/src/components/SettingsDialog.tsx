@@ -168,6 +168,13 @@ export function Connections() {
         </div>
       </section>
       <section className="setting-card">
+        <div className="setting-head"><strong>Cloudflare (Image Studio)</strong><span className={`pill ${connections.cloudflare?.set ? 'ok' : 'bad'}`}>{connections.cloudflare?.set ? `Connected, account ${connections.cloudflare.account}` : 'Not connected'}</span></div>
+        <p className="muted small">Free image generation with your own Cloudflare account's daily allowance. Connect it from the Image Studio, which walks you through the three steps.</p>
+        {connections.cloudflare?.set && (
+          <div className="row-actions"><button className="btn ghost" onClick={() => void save('/api/v1/settings/connections/cloudflare', { token: null }, () => undefined)}>Disconnect</button></div>
+        )}
+      </section>
+      <section className="setting-card">
         <div className="setting-head"><strong>SHPBL governance</strong><span className="pill">{status?.governance?.enabled ? 'On' : 'Off'}</span></div>
         <p className="muted small">{status?.governance?.status}</p>
       </section>

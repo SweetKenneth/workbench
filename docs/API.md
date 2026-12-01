@@ -38,6 +38,12 @@ The full machine-readable description is [openapi.yaml](openapi.yaml). This page
 | DELETE | `/api/v1/agents/{agent}/sign-in` | Cancel a sign-in |
 | PUT | `/api/v1/settings/connections/github` | Save (verified) or clear the GitHub token. Body {token} or {token: null} |
 | PUT | `/api/v1/settings/connections/vercel` | Save (verified) or clear the Vercel token. Body {token, teamId?} or {token: null} |
+| PUT | `/api/v1/settings/connections/cloudflare` | Save (verified against Cloudflare) or clear the Workers AI token. Body {accountId, token} or {token: null} |
+| GET | `/api/v1/projects/:id/images` | Image Studio gallery for the project, plus whether Cloudflare is connected |
+| POST | `/api/v1/projects/:id/images` | Create an image. Body {prompt (1 to 2048 characters), steps? (1 to 8, default 4)} |
+| GET | `/api/v1/projects/:id/images/:image` | The image itself (JPEG) |
+| POST | `/api/v1/projects/:id/images/:image/save` | Copy into the project and commit it on the working branch. Body {path (ends in .jpg, inside the project, no .git), overwrite?}. 409 while an agent is running or when the file exists without overwrite |
+| DELETE | `/api/v1/projects/:id/images/:image` | Remove from the gallery (a copy already saved into the project stays) |
 | GET | `/api/v1/settings/sessions` | Signed-in devices |
 | POST | `/api/v1/settings/sessions/revoke-all` | Sign out every device |
 | GET | `/api/v1/audit` | Audit entries, newest first, and the hash-chain check. Query projectId, limit |

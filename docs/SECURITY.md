@@ -33,7 +33,7 @@ The engine runs coding agents that execute shell commands and edit files. Everyt
 - Each preview is served on its own port, so it is a different origin from the workspace: the app being previewed cannot read the workspace page.
 - The session cookie is removed before a request reaches the app, so app code never sees it.
 - The workspace frames the preview with a sandbox and sends it messages only to the preview's own origin.
-- The workspace's own pages send a strict Content Security Policy, `X-Frame-Options: DENY` and `Referrer-Policy: no-referrer`.
+- The workspace's own pages send a strict Content Security Policy, `X-Frame-Options: DENY` and `Referrer-Policy: no-referrer`, plus `Strict-Transport-Security` when served over HTTPS.
 
 ### Agents
 

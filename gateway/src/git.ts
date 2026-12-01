@@ -211,9 +211,10 @@ export async function pushWorkingBranch(cwd: string, defaultBranch: string | nul
     const rejected = /rejected|non-fast-forward|fetch first/i.test(output);
     throw new HttpError(
       409,
+      // git's own output is already in the job log line by line; the message stays readable
       rejected
-        ? `The remote branch ${branch} has commits this workspace does not have. Nothing was overwritten. Pull or start a new working branch.\n${output}`
-        : `Push failed: ${output}`,
+        ? `GitHub has newer commits on ${branch} than this workspace. Nothing was overwritten. Start a new working branch and push that.`
+        : `Push failed: ${output.split('\n').filter((line) => /error|fatal|denied|not found|could not/i.test(line)).slice(-2).join(' ') || output.split('\n').slice(-1)[0]} (full output in Logs)`,
       rejected ? 'push_rejected' : 'push_failed',
     );
   }

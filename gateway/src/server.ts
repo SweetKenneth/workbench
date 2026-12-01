@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { assertSafeConfig, config } from './config.js';
-import { authenticate } from './auth.js';
+import { authenticate, isSecureRequest } from './auth.js';
 import { checkEngine } from './engine.js';
 import { handleApi } from './routes.js';
 import { closeAllPreviewProxies } from './preview-proxy.js';
@@ -58,6 +58,7 @@ function securityHeaders(req: http.IncomingMessage, res: http.ServerResponse) {
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
   res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
   res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+  if (isSecureRequest(req)) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
 }
 
 function serveStatic(req: http.IncomingMessage, res: http.ServerResponse, url: URL) {

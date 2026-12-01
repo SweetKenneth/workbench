@@ -54,6 +54,10 @@ export function requestApproval(action: ApprovalAction, projectId: string, param
   return { approvalId: approval.id, action, summary, phrase, expiresAt: new Date(approval.expiresAt).toISOString() };
 }
 
+export function normalizePhrase(value: string): string {
+  return value.normalize('NFKC').replace(/[\u2010-\u2015\u2212]/g, '-').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
 export function consumeApproval(approvalId: unknown, typed: unknown, action: ApprovalAction, projectId: string, params: Record<string, unknown>): void {
   const approval = typeof approvalId === 'string' ? approvals.get(approvalId) : undefined;
   const fail = (message: string) => {
@@ -65,8 +69,10 @@ export function consumeApproval(approvalId: unknown, typed: unknown, action: App
   if (approval.expiresAt < Date.now()) throw fail('That approval expired. Request a new one.');
   if (approval.action !== action || approval.projectId !== projectId) throw fail('That approval is for a different action.');
   if (canonical(approval.params) !== canonical(params)) throw fail('The action changed after it was approved. Request a new approval.');
-  const supplied = Buffer.from(String(typed ?? '').trim());
-  const expected = Buffer.from(approval.phrase);
+  // Compared without regard to capitals, extra spaces or the curly dashes a phone keyboard
+  // may substitute; the approval is still bound to its exact action and parameters above.
+  const supplied = Buffer.from(normalizePhrase(String(typed ?? '')));
+  const expected = Buffer.from(normalizePhrase(approval.phrase));
   if (supplied.length !== expected.length || !crypto.timingSafeEqual(supplied, expected)) throw fail('The confirmation text does not match.');
   approval.used = true;
   audit({ action: `approval.granted`, projectId, outcome: 'ok', detail: { approvalId: approval.id, for: action, params } });

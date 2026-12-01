@@ -71,12 +71,14 @@ export const config = {
   publicOrigin: process.env.WORKBENCH_PUBLIC_ORIGIN || '',
   /** Preview origin template for TLS setups, e.g. https://box.tailnet.ts.net:{port} */
   previewOriginTemplate: process.env.WORKBENCH_PREVIEW_ORIGIN || '',
+  /** Cloudflare API base for the Image Studio. Overridden only by tests. */
+  cloudflareApi: (process.env.WORKBENCH_CLOUDFLARE_API || 'https://api.cloudflare.com/client/v4').replace(/\/+$/, ''),
   trustProxy: process.env.WORKBENCH_TRUST_PROXY === '1',
   /** Where repositories are cloned from. Default GitHub; tests point this at local bare repositories. */
   gitHost: (process.env.WORKBENCH_GIT_HOST || 'https://github.com').replace(/\/+$/, ''),
   engineUrl: (process.env.WORKBENCH_ENGINE_URL || 'http://127.0.0.1:3000').replace(/\/+$/, ''),
   engineDir: path.resolve(process.env.WORKBENCH_ENGINE_DIR || path.join(repoRoot, 'engine', 'claudable')),
-  requiredPatchLevel: 'workbench-2',
+  requiredPatchLevel: 'workbench-3',
   webDist: path.resolve(process.env.WORKBENCH_WEB_DIST || path.join(repoRoot, 'web', 'dist')),
   sessionDays: int('WORKBENCH_SESSION_DAYS', 14),
   runMaxMinutes: int('WORKBENCH_RUN_MAX_MINUTES', 45),

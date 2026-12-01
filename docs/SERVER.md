@@ -60,6 +60,16 @@ workbench logs       # last 100 lines of the service and engine logs
 workbench restart | stop | start
 ```
 
+## Image Studio (free)
+
+More > Image Studio. It uses your own free Cloudflare account: Cloudflare gives 10,000 free Workers AI units a day, which is roughly a few hundred fast images. Create the account at dash.cloudflare.com, copy the Account ID from the right side of the Workers and Pages page, then My Profile > API Tokens > Create Token > Workers AI template. Paste both into the Studio's connect screen. The token is stored encrypted on the server and never sent to the browser. When the day's allowance runs out the Studio says so; it resets at midnight UTC.
+
+## Design and media tools
+
+The installer adds ImageMagick, ffmpeg, cwebp, pngquant, optipng, jpegoptim, rsvg-convert, potrace, exiftool and ripgrep. The agents are told which of these exist, so you can ask things like "make a favicon set from public/logo.png", "compress every image in public", "turn this PNG logo into an SVG" or "cut a 10 second clip from this video".
+
+Video and music: there is no free API for either right now. Free tiers exist only inside their own websites, usually watermarked. Open models need a graphics card this server does not have.
+
 To update after new commits: `cd /root/wbsrc` then `git pull`, then `bash /root/wbsrc/scripts/server-bootstrap.sh` (sign gh in again first if you signed it out). It pulls, rebuilds and restarts, and leaves your settings, projects and sign-ins alone.
 
 ## Why not Supabase or Vercel

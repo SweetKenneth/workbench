@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Component, useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { post } from '../api';
 import { Icon } from '../icons';
 
@@ -77,15 +78,19 @@ export function useKeyboardInset() {
   }, []);
 }
 
-export function Dialog({ title, onClose, children, wide }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
+/**
+ * A dialog drawn on document.body, so no screen it was opened from can clip it, cover it or
+ * move it. `footer` stays pinned under the scrolling body, above the keyboard on a phone.
+ */
+export function Dialog({ title, onClose, children, wide, footer }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean; footer?: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => event.key === 'Escape' && onClose();
     window.addEventListener('keydown', onKey);
-    ref.current?.focus();
+    if (!ref.current?.contains(document.activeElement)) ref.current?.focus();
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
-  return (
+  return createPortal(
     <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className={`dialog${wide ? ' wide' : ''}`} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1} ref={ref}>
         <header className="dialog-head">
@@ -93,8 +98,10 @@ export function Dialog({ title, onClose, children, wide }: { title: string; onCl
           <button className="icon-btn" onClick={onClose} aria-label="Close"><Icon name="close" /></button>
         </header>
         <div className="dialog-body">{children}</div>
+        {footer && <div className="dialog-foot">{footer}</div>}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -105,9 +112,12 @@ export interface ApprovalRequest {
   expiresAt: string;
 }
 
+/** The same loose match the gateway uses: capitals, extra spaces and curly dashes don't matter */
+const normalizePhrase = (value: string) => value.normalize('NFKC').replace(/[\u2010-\u2015\u2212]/g, '-').replace(/\s+/g, ' ').trim().toLowerCase();
+
 /**
  * Typed confirmation for high-risk actions. The gateway issues the summary and the
- * phrase; the action only runs when the phrase is typed back.
+ * phrase; the action only runs when the phrase is typed back. Enter (Go) confirms.
  */
 export function ApprovalDialog({
   title,
@@ -127,35 +137,57 @@ export function ApprovalDialog({
   const [typed, setTyped] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const matches = normalizePhrase(typed) === normalizePhrase(request.phrase);
+  const formId = `approve-${request.approvalId}`;
+  async function submit(event?: FormEvent) {
+    event?.preventDefault();
+    if (!matches || busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      await onConfirm(typed);
+    } catch (err) {
+      setError((err as Error).message);
+      setBusy(false);
+    }
+  }
   return (
-    <Dialog title={title} onClose={onCancel}>
-      <ul className="approval-summary">
-        {request.summary.map((line) => <li key={line}>{line}</li>)}
-      </ul>
-      <label className="field">
-        <span>Type <code className="phrase">{request.phrase}</code> to confirm</span>
-        <input value={typed} onChange={(e) => setTyped(e.target.value)} autoCapitalize="off" autoCorrect="off" spellCheck={false} autoFocus />
-      </label>
-      {error && <p className="form-error" role="alert">{error}</p>}
-      <div className="dialog-actions">
-        <button className="btn ghost" onClick={onCancel}>Cancel</button>
-        <button
-          className={`btn ${danger ? 'danger' : 'primary'}`}
-          disabled={busy || typed.trim() !== request.phrase}
-          onClick={async () => {
-            setBusy(true);
-            setError('');
-            try {
-              await onConfirm(typed.trim());
-            } catch (err) {
-              setError((err as Error).message);
-              setBusy(false);
-            }
-          }}
-        >
-          {busy ? 'Working…' : actionLabel}
-        </button>
-      </div>
+    <Dialog
+      title={title}
+      onClose={onCancel}
+      footer={
+        <>
+          <button type="button" className="btn ghost" onClick={onCancel}>Cancel</button>
+          <button type="submit" form={formId} className={`btn ${danger ? 'danger' : 'primary'} confirm-btn`} disabled={busy || !matches}>
+            {busy ? 'Working…' : matches ? `✓ ${actionLabel}` : actionLabel}
+          </button>
+        </>
+      }
+    >
+      <form id={formId} onSubmit={(event) => void submit(event)}>
+        <ul className="approval-summary">
+          {request.summary.map((line) => <li key={line}>{line}</li>)}
+        </ul>
+        <label className="field">
+          <span>Type <code className="phrase">{request.phrase}</code> to confirm</span>
+          <input
+            value={typed}
+            onChange={(e) => setTyped(e.target.value)}
+            autoCapitalize="off"
+            autoCorrect="off"
+            autoComplete="off"
+            spellCheck={false}
+            enterKeyHint="go"
+            autoFocus
+            className={matches ? 'match' : undefined}
+            aria-describedby={`${formId}-hint`}
+          />
+        </label>
+        <p id={`${formId}-hint`} className={`phrase-hint${matches ? ' ok' : ''}`}>
+          {matches ? 'Ready. Tap the button or press Go.' : 'Capitals don’t matter.'}
+        </p>
+        {error && <p className="form-error" role="alert">{error}</p>}
+      </form>
     </Dialog>
   );
 }
@@ -300,4 +332,39 @@ export function CopyButton({ text, label = 'Copy', className = '' }: { text: str
       <span>{state === 'done' ? 'Copied' : state === 'failed' ? 'Hold to select' : label}</span>
     </button>
   );
+}
+
+/**
+ * Keeps one broken screen from blanking the whole app: shows what went wrong and a way back.
+ * `resetKey` (the screen name) clears the error when you move to another screen.
+ */
+export class ScreenBoundary extends Component<{ resetKey: string; children: ReactNode }, { error: Error | null }> {
+  state = { error: null as Error | null };
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+  componentDidUpdate(previous: { resetKey: string }) {
+    if (previous.resetKey !== this.props.resetKey && this.state.error) this.setState({ error: null });
+  }
+  componentDidCatch(error: Error) {
+    console.error('Screen error:', error);
+  }
+  render() {
+    if (!this.state.error) return this.props.children;
+    return (
+      <div className="screen-error" role="alert">
+        <p className="screen-error-title">⚠️ This screen hit a problem</p>
+        <p className="muted small">{this.state.error.message || 'Unknown error'}</p>
+        <div className="row-actions">
+          <button className="btn primary" onClick={() => this.setState({ error: null })}>Try again</button>
+          <button className="btn" onClick={() => window.location.reload()}>Reload the app</button>
+        </div>
+      </div>
+    );
+  }
+}
+
+/** Ask the shell to open a screen (on a phone) or the matching settings (on a desktop) */
+export function navigate(screen: string) {
+  window.dispatchEvent(new CustomEvent('wb:navigate', { detail: screen }));
 }
