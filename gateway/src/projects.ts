@@ -31,6 +31,8 @@ export interface ProjectMeta {
   settings: ProjectSettings;
   vercel: { projectId: string; projectName: string; teamId: string | null; linkedAt: string } | null;
   database: { targetUrl: string | null; configuredAt: string | null } | null;
+  /** Where Send goes: straight to the base branch (default, like Lovable) or a working branch for a pull request */
+  shipTo?: 'base' | 'branch';
 }
 
 const metaDir = () => path.join(config.dataDir, 'projects');

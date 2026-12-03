@@ -180,7 +180,8 @@ async function main() {
   const engineDirect = await fetch(`http://localhost:${started.enginePort}/`).then((r) => r.status).catch(() => 'unreachable');
   pass(`preview: ${previewUrl} needs the session (401 without), serves Vite with the bridge injected; dev server itself on loopback port ${started.enginePort} (${engineDirect})`);
 
-  // Push: approval required, phrase must match, protected branch refused, no force
+  // Push in pull request mode (Send straight to main is covered by e2e-sync.mjs): approval required, phrase must match, protected branch refused, no force
+  assert.equal((await ok('PUT', `/api/v1/projects/${P}/git/mode`, { mode: 'branch' })).mode, 'branch');
   assert.equal((await api('POST', `/api/v1/projects/${P}/git/push`, {})).status, 403);
   const approval = await ok('POST', `/api/v1/projects/${P}/git/push/approval`);
   assert.equal((await api('POST', `/api/v1/projects/${P}/git/push`, { approvalId: approval.approvalId, confirm: 'push something-else' })).status, 403);
@@ -218,10 +219,8 @@ async function main() {
   git(dir, 'checkout', '-q', 'main');
   const onMain = await api('POST', `/api/v1/projects/${P}/git/push/approval`);
   assert.equal(onMain.status, 403);
-  const buildOnMain = await api('POST', `/api/v1/projects/${P}/runs`, { prompt: 'x', mode: 'build', agent: 'claude' });
-  assert.equal(buildOnMain.status, 409);
   git(dir, 'checkout', '-q', branch);
-  pass('on main: push refused (protected) and build runs refused');
+  pass('pull request mode on main: push refused (protected)');
 
   // Checkpoint restore is non-destructive
   const before = git(dir, 'rev-parse', 'HEAD');

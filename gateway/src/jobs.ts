@@ -16,6 +16,9 @@ export interface Job {
   log: string[];
   result?: unknown;
   error?: string;
+  /** The HttpError code and details of a failure, so the app can offer the right next step */
+  errorCode?: string;
+  errorDetails?: unknown;
   startedAt: string;
   finishedAt?: string;
 }
@@ -50,15 +53,23 @@ export function startJob(
     } catch (error) {
       job.status = 'failed';
       job.error = error instanceof Error ? error.message : String(error);
+      if (error instanceof HttpError) {
+        job.errorCode = error.code;
+        job.errorDetails = error.details;
+      }
       log(`Failed: ${job.error}`);
     } finally {
       job.finishedAt = new Date().toISOString();
       if (options.exclusiveKey) running.delete(options.exclusiveKey);
-      emit(projectId, 'job.finished', { jobId: job.id, kind, status: job.status, error: job.error ?? null, result: (job.result ?? null) as Record<string, unknown> | null });
+      emit(projectId, 'job.finished', { jobId: job.id, kind, status: job.status, error: job.error ?? null, errorCode: job.errorCode ?? null, result: (job.result ?? null) as Record<string, unknown> | null });
       audit({ action: `job.${kind}`, projectId, outcome: job.status === 'succeeded' ? 'ok' : 'failed', detail: { jobId: job.id, error: job.error, result: job.result } });
     }
   })();
   return job;
+}
+
+export function isJobRunning(exclusiveKey: string): boolean {
+  return running.has(exclusiveKey);
 }
 
 export function getJob(id: string): Job {

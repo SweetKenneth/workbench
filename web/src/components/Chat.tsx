@@ -6,6 +6,7 @@ import type { Agent, AgentModels, ChatMessage, Run } from '../types';
 import { Markdown } from './Markdown';
 import { Composer, EFFORT_LABEL } from './Composer';
 import { CopyButton, Empty, timeAgo } from './ui';
+import { SyncBanner } from './Sync';
 import { Avatar, Mascot } from './Brand';
 import { activity, EMOTE, isStep, kindOf, phasesFor, workSentence } from './activity';
 import type { OutputTab } from './Output';
@@ -195,12 +196,18 @@ export function Chat({ mobile, onToggleSidebar, onShowTab, prefill: incoming }: 
           <h1>{project.name}</h1>
           <div className="chat-sub">
             {!connected && <span className="agent-line"><i className="live-dot off" /> Reconnecting…</span>}
-            {git && (
-              <span className={`branch-chip${git.isProtected ? ' protected' : ''}`} title={git.isProtected ? 'Protected branch: builds are blocked here' : 'Working branch'}>
+            {git && (git.mode === 'base' && git.base ? (
+              <span className="branch-chip" title={`Get latest and Send work with ${git.base} on GitHub`}>
+                <Icon name="github" size={12} />{git.base}
+              </span>
+            ) : (
+              <span className="branch-chip" title="Working branch for a pull request">
                 <Icon name="branch" size={12} />{git.branch}
               </span>
+            ))}
+            {git?.base && !run && (git.ahead > 0 || git.behind > 0) && (
+              <span className="muted small nowrap">{[git.behind ? `${git.behind} new` : '', git.ahead ? `${git.ahead} to send` : ''].filter(Boolean).join(', ')}</span>
             )}
-            {git?.base && !run && <span className="muted small nowrap">{git.ahead} ahead</span>}
           </div>
         </div>
       </header>
@@ -219,6 +226,8 @@ export function Chat({ mobile, onToggleSidebar, onShowTab, prefill: incoming }: 
           <button className="btn stop round" onClick={stopRun} aria-label="Stop the agent"><Icon name="stop" size={14} /></button>
         </div>
       )}
+
+      {!run && <SyncBanner />}
 
       <div
         className="messages"

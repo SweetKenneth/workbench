@@ -89,6 +89,16 @@ export interface GitStatus {
   upstream: string | null;
   unpushed: number | null;
   isProtected: boolean;
+  /** Where Send goes: straight to the base branch, or a working branch for a pull request */
+  mode?: 'base' | 'branch';
+  /** Files still being combined after a conflict, or null */
+  merging?: string[] | null;
+  /** Files that would conflict if GitHub's latest were brought in now (worked out without touching anything) */
+  conflicts?: string[] | null;
+  lastFetchedAt?: string | null;
+  fetchError?: string | null;
+  autoUpdated?: { count: number; packagesChanged: boolean } | null;
+  repoUrl?: string | null;
 }
 
 export interface Selection {

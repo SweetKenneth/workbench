@@ -1,6 +1,7 @@
 // Home: the mascot, one command bar with four intents, the open project and, while the agent
 // works, a live card you can watch. Everything shown is live state; nothing here is decorative data.
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { SyncBanner } from './Sync';
 import { get, post } from '../api';
 import { useWorkspace } from '../store';
 import { Icon, type IconName } from '../icons';
@@ -47,7 +48,6 @@ export function Home({ go, openChat }: { go: (screen: MobileScreen) => void; ope
     : '';
   const fallbackPrompt = intent === 'review' ? REVIEW_PROMPT : intent === 'fix' ? errorsPrompt : '';
   const prompt = text.trim() || fallbackPrompt;
-  const blocked = chosen.mode === 'build' && git?.isProtected && project?.source === 'github';
   const live = useMemo(() => (run ? runMessages(messages, run.id) : null), [messages, run]);
   const lastStep = live?.steps[live.steps.length - 1];
   const agentReady = Boolean(project && status?.agents?.[project.settings.agent]?.signedIn);
@@ -67,7 +67,6 @@ export function Home({ go, openChat }: { go: (screen: MobileScreen) => void; ope
 
   async function send() {
     if (!projectId || !project || !prompt || busy || run) return;
-    if (blocked) { notify(`You are on ${git?.branch}. Start a working branch before building.`, 'error'); return; }
     setBusy(true);
     try {
       await post(`/api/v1/projects/${projectId}/runs`, {
@@ -139,7 +138,8 @@ export function Home({ go, openChat }: { go: (screen: MobileScreen) => void; ope
               <span>{style === 'friendly' ? '💬 Plain English' : '🧰 Full detail'}</span>
               <Icon name="chevron" size={14} />
             </button>
-            {blocked && <p className="command-note">You are on <code>{git?.branch}</code>, a protected branch. Start a working branch in Ship before building, or use Review or Ask.</p>}
+
+            {!run && <SyncBanner />}
 
             {run && live ? (
               <WorkCard run={run} steps={live.steps} hasNotes={live.notes.length > 0} mood={mood} onWatch={() => openChat()} onStop={() => void stopRun()} />
@@ -153,8 +153,8 @@ export function Home({ go, openChat }: { go: (screen: MobileScreen) => void; ope
                 <span className="plate-kicker">Active project</span>
                 <span className="plate-title">{project.name}</span>
                 <span className="plate-meta">
-                  <Icon name="branch" size={13} /> <code>{git?.branch ?? '…'}</code>
-                  {changes > 0 && <span className="plate-count">{changes} change{changes === 1 ? '' : 's'}</span>}
+                  {git?.mode === 'base' && git.base ? <><Icon name="github" size={13} /> <code>{git.base}</code></> : <><Icon name="branch" size={13} /> <code>{git?.branch ?? '…'}</code></>}
+                  {changes > 0 && <span className="plate-count">{changes} {git?.mode === 'base' ? 'to send' : changes === 1 ? 'change' : 'changes'}</span>}
                 </span>
               </span>
               <span className={`status-chip ${preview.status === 'running' ? 'ok' : preview.status === 'starting' ? 'warm' : ''}`}>

@@ -62,7 +62,6 @@ export function Composer({ mobile, prefill, onSent }: { mobile?: boolean; prefil
   };
 
   const blockedReason = useMemo(() => {
-    if (mode === 'build' && git?.isProtected && project?.source === 'github') return `You are on ${git.branch}. Start a working branch in Project before building.`;
     return '';
   }, [mode, git, project]);
 

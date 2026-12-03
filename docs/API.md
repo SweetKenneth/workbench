@@ -63,15 +63,20 @@ The full machine-readable description is [openapi.yaml](openapi.yaml). This page
 | GET | `/api/v1/projects/{id}/file` | File content. Query path |
 | PUT | `/api/v1/projects/{id}/file` | Save a file and commit it as an owner edit. Body {path, content} |
 | GET | `/api/v1/projects/{id}/search` | Search file contents. Query q |
-| GET | `/api/v1/projects/{id}/git/status` | Working branch, base, ahead and behind, uncommitted files, upstream, protection |
 | GET | `/api/v1/projects/{id}/git/diff` | Unified diff and per-file stats. Query against=base, HEAD or a commit |
 | GET | `/api/v1/projects/{id}/checkpoints` | Checkpoint history |
 | GET | `/api/v1/projects/{id}/checkpoints/{sha}/diff` | Diff of one checkpoint |
 | POST | `/api/v1/projects/{id}/checkpoints/restore` | Restore files to a checkpoint as a new commit. Body {sha} |
 | POST | `/api/v1/projects/{id}/git/branch` | Start a new working branch from the latest base on GitHub. Body {label?} |
-| POST | `/api/v1/projects/{id}/git/fetch` | Fetch the base branch and return status |
-| POST | `/api/v1/projects/{id}/git/push/approval` | Request approval to push the working branch. Returns {approvalId, summary, phrase, expiresAt} |
-| POST | `/api/v1/projects/{id}/git/push` | Push the working branch. Body {approvalId, confirm}. Returns {jobId} |
+| POST | `/api/v1/projects/{id}/git/fetch` | Check GitHub now (skips the 20 s limit) and return the sync status, fast-forwarding when nothing here could be lost |
+| GET | `/api/v1/projects/{id}/git/status?refresh=1` | Branch status plus sync: mode, behind (new on GitHub), ahead (to send), merging, predicted conflicts, lastFetchedAt, autoUpdated. With refresh=1 it checks GitHub (at most every 20 s) and fast-forwards when nothing here could be lost |
+| PUT | `/api/v1/projects/{id}/git/mode` | Where Send goes. Body {mode: "base" \| "branch"} |
+| POST | `/api/v1/projects/{id}/git/pull` | Get latest: brings in the base branch from GitHub (merge, never rebase). Returns {jobId}; a conflict fails the job with errorCode merge_conflict and errorDetails.files, leaving everything unchanged |
+| POST | `/api/v1/projects/{id}/git/combine` | After a conflict: starts the merge and a Build run that combines the marked files. Returns {merged, files, run} |
+| POST | `/api/v1/projects/{id}/git/merge/abort` | Cancel an unfinished combine |
+| POST | `/api/v1/projects/{id}/git/use-github` | After a conflict: start a fresh working branch from GitHub's base branch; earlier work stays on its old branch. Returns {jobId} |
+| POST | `/api/v1/projects/{id}/git/push/approval` | Request approval to Send (to the base branch, or the working branch in pull request mode). Returns {approvalId, summary, phrase, expiresAt} |
+| POST | `/api/v1/projects/{id}/git/push` | Send. Body {approvalId, confirm}. Returns {jobId}. Error codes: merge_conflict, conflict_marks, base_protected, push_rejected, push_failed |
 | POST | `/api/v1/projects/{id}/git/pull-request` | Open (or find) a draft pull request into the base branch. Body {title, body?} |
 | GET | `/api/v1/projects/{id}/preview` | Preview state and the authenticated proxy URL |
 | POST | `/api/v1/projects/{id}/preview/start` | Install if needed and start the dev server |

@@ -99,6 +99,13 @@ export async function headSha(cwd: string): Promise<string | null> {
   return result.code === 0 ? result.stdout.trim() : null;
 }
 
+/** Changed and new files from `git status --porcelain`. Read untrimmed: the first line's leading space is part of the format */
+export async function looseFiles(cwd: string): Promise<string[]> {
+  const result = await git(cwd, ['status', '--porcelain', '--untracked-files=all']);
+  if (result.code !== 0) throw new HttpError(500, `git status failed: ${lastLines(result.stderr, 2)}`, 'git_failed');
+  return result.stdout.split('\n').filter((line) => line.length > 3).map((line) => line.slice(3).replace(/^"(.*)"$/, '$1'));
+}
+
 export interface BranchStatus {
   branch: string;
   head: string | null;
@@ -116,8 +123,7 @@ export interface BranchStatus {
 export async function branchStatus(cwd: string, baseBranch: string | null, defaultBranch: string | null): Promise<BranchStatus> {
   const branch = await currentBranch(cwd);
   const head = await headSha(cwd);
-  const status = await gitOk(cwd, ['status', '--porcelain', '--untracked-files=all']);
-  const uncommitted = status ? status.split('\n').map((line) => line.slice(3)) : [];
+  const uncommitted = await looseFiles(cwd);
   let baseSha: string | null = null;
   let mergeBase: string | null = null;
   let ahead = 0;
@@ -219,4 +225,148 @@ export async function pushWorkingBranch(cwd: string, defaultBranch: string | nul
     );
   }
   return { branch, head: await headSha(cwd), output };
+}
+
+/* ------------------------------------------------------------ sync with GitHub */
+
+/** Lockfiles are rewritten by installs on both sides; on a conflict GitHub's copy wins and the next install settles it */
+const LOCKFILES = /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?)$/;
+
+const scrub = (text: string) => text.replace(/https:\/\/[^@\s]+@/g, 'https://***@');
+
+/** Commits anything left uncommitted (often a lockfile the preview's install rewrote) so nothing blocks a pull or push */
+export async function saveLooseChanges(cwd: string, message: string): Promise<string[]> {
+  await assertNoMerge(cwd);
+  const files = await looseFiles(cwd);
+  if (!files.length) return [];
+  await gitOk(cwd, ['add', '-A']);
+  await gitOk(cwd, ['commit', '-q', '--no-verify', '-m', message]);
+  return files;
+}
+
+export async function fetchBase(cwd: string, base: string, token: string | null): Promise<void> {
+  await gitOk(cwd, ['fetch', '--quiet', '--no-tags', 'origin', `+refs/heads/${base}:refs/remotes/origin/${base}`], { token, timeoutMs: 180_000 });
+}
+
+export interface MergeResult {
+  merged: number;
+  fastForward: boolean;
+  head: string | null;
+  lockfilesTakenFromGitHub: string[];
+  packagesChanged: boolean;
+}
+
+/**
+ * Brings origin/<base> into the current branch. Fast-forwards when it can, otherwise makes a
+ * merge commit (history is never rewritten: checkpoints point at these commits). Lockfile-only
+ * conflicts take GitHub's copy. Any other conflict is aborted, leaving the workspace exactly as
+ * it was, and reported with the file list.
+ */
+export async function mergeBase(cwd: string, base: string, log: (line: string) => void = () => {}): Promise<MergeResult> {
+  const ref = `origin/${base}`;
+  const counts = await gitOk(cwd, ['rev-list', '--left-right', '--count', `${ref}...HEAD`]);
+  const behind = Number(counts.split(/\s+/)[0]) || 0;
+  const before = await headSha(cwd);
+  if (behind === 0) return { merged: 0, fastForward: false, head: before, lockfilesTakenFromGitHub: [], packagesChanged: false };
+  const changed = await gitOk(cwd, ['diff', '--name-only', `HEAD...${ref}`]);
+  const packagesChanged = changed.split('\n').some((file) => /(^|\/)package\.json$/.test(file));
+  const result = await git(cwd, ['merge', '--no-edit', '-m', `Get latest from GitHub (${base})`, ref], { timeoutMs: 120_000 });
+  if (result.code === 0) {
+    const after = await headSha(cwd);
+    const parents = await gitOk(cwd, ['rev-list', '--parents', '-n', '1', 'HEAD']);
+    log(`Brought in ${behind} ${behind === 1 ? 'change' : 'changes'} from ${base}.`);
+    return { merged: behind, fastForward: parents.split(' ').length === 2 && after !== before, head: after, lockfilesTakenFromGitHub: [], packagesChanged };
+  }
+  const conflicted = (await git(cwd, ['diff', '--name-only', '--diff-filter=U'])).stdout.split('\n').filter(Boolean);
+  if (conflicted.length && conflicted.every((file) => LOCKFILES.test(file))) {
+    await gitOk(cwd, ['checkout', '--theirs', '--', ...conflicted]);
+    await gitOk(cwd, ['add', '--', ...conflicted]);
+    await gitOk(cwd, ['commit', '-q', '--no-verify', '--no-edit']);
+    log(`Brought in ${behind} changes from ${base}. Used GitHub's ${conflicted.join(', ')}.`);
+    return { merged: behind, fastForward: false, head: await headSha(cwd), lockfilesTakenFromGitHub: conflicted, packagesChanged: true };
+  }
+  await git(cwd, ['merge', '--abort']);
+  if (conflicted.length) {
+    throw new HttpError(
+      409,
+      `GitHub and this workspace both changed ${conflicted.length === 1 ? conflicted[0] : `${conflicted.length} of the same files`}. Nothing was changed. Pick how to combine them on the Ship screen.`,
+      'merge_conflict',
+      { files: conflicted.slice(0, 50) },
+    );
+  }
+  throw new HttpError(409, `Could not bring in the latest from ${base}: ${scrub(lastLines(result.stderr || result.stdout, 2))}`, 'merge_failed');
+}
+
+/**
+ * Sends the current commit straight to <base> on GitHub. Plain push only: if GitHub moved on in
+ * the meantime the push is refused and nothing is overwritten (the caller merges and tries again).
+ */
+export async function pushHeadToBase(cwd: string, base: string, token: string | null, onLine?: (line: string) => void): Promise<{ ok: true } | { ok: false; reason: 'moved' | 'protected' | 'failed'; message: string }> {
+  if (!BRANCH_NAME.test(base)) throw new HttpError(409, `Unsafe branch name: ${base}`, 'bad_branch');
+  const result = await git(cwd, ['push', '--porcelain', 'origin', `HEAD:refs/heads/${base}`], { token, timeoutMs: 180_000, onLine });
+  if (result.code === 0) return { ok: true };
+  const output = scrub(lastLines(`${result.stdout}\n${result.stderr}`, 12));
+  if (/protected branch|GH006|required status check|pull request/i.test(output)) return { ok: false, reason: 'protected', message: output };
+  if (/rejected|non-fast-forward|fetch first/i.test(output)) return { ok: false, reason: 'moved', message: output };
+  return { ok: false, reason: 'failed', message: output.split('\n').filter((line) => /error|fatal|denied|not found|could not/i.test(line)).slice(-2).join(' ') || output.split('\n').slice(-1)[0] };
+}
+
+/** Files still in an unfinished merge, or null when no merge is underway */
+export async function mergeInProgress(cwd: string): Promise<string[] | null> {
+  const mergeHead = await git(cwd, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']);
+  if (mergeHead.code !== 0) return null;
+  const unmerged = (await git(cwd, ['diff', '--name-only', '--diff-filter=U'])).stdout.split('\n').filter(Boolean);
+  return unmerged;
+}
+
+export async function assertNoMerge(cwd: string): Promise<void> {
+  if (await mergeInProgress(cwd)) {
+    throw new HttpError(409, 'Combining with GitHub is still in progress. Let the agent finish it, or cancel it on the Ship screen.', 'merging');
+  }
+}
+
+/**
+ * Starts bringing in origin/<base> and, if files conflict, leaves the conflict marks in place for
+ * the agent to combine (lockfiles take GitHub's copy). Returns the files left to combine; an empty
+ * list means the merge already finished on its own.
+ */
+export async function startMergeForAgent(cwd: string, base: string): Promise<{ files: string[]; merged: boolean }> {
+  const result = await git(cwd, ['merge', '--no-edit', '-m', `Get latest from GitHub (${base})`, `origin/${base}`], { timeoutMs: 120_000 });
+  if (result.code === 0) return { files: [], merged: true };
+  const conflicted = (await git(cwd, ['diff', '--name-only', '--diff-filter=U'])).stdout.split('\n').filter(Boolean);
+  if (!conflicted.length) {
+    await git(cwd, ['merge', '--abort']);
+    throw new HttpError(409, `Could not bring in the latest from ${base}: ${scrub(lastLines(result.stderr || result.stdout, 2))}`, 'merge_failed');
+  }
+  const locks = conflicted.filter((file) => LOCKFILES.test(file));
+  if (locks.length) {
+    await gitOk(cwd, ['checkout', '--theirs', '--', ...locks]);
+    await gitOk(cwd, ['add', '--', ...locks]);
+  }
+  const files = conflicted.filter((file) => !LOCKFILES.test(file));
+  if (!files.length) {
+    await gitOk(cwd, ['commit', '-q', '--no-verify', '--no-edit']);
+    return { files: [], merged: true };
+  }
+  return { files, merged: false };
+}
+
+/** Files that would go to GitHub still carrying conflict marks; these are never sent */
+export async function filesWithConflictMarks(cwd: string, base: string): Promise<string[]> {
+  const changed = (await git(cwd, ['diff', '--name-only', `origin/${base}`, 'HEAD'])).stdout.split('\n').filter(Boolean);
+  if (!changed.length) return [];
+  const found = await git(cwd, ['grep', '-l', '-I', '-E', '^(<{7}|>{7})( |$)', 'HEAD', '--', ...changed.slice(0, 2000)]);
+  return found.stdout.split('\n').filter(Boolean).map((line) => line.replace(/^HEAD:/, ''));
+}
+
+/**
+ * Files that would conflict if origin/<base> were merged now, worked out without touching the
+ * workspace (git merge-tree, git 2.38+). Lockfiles are left out because they resolve themselves.
+ * Null when git can't tell.
+ */
+export async function predictConflicts(cwd: string, base: string): Promise<string[] | null> {
+  const result = await git(cwd, ['merge-tree', '--write-tree', '--name-only', '--no-messages', 'HEAD', `origin/${base}`], { timeoutMs: 30_000 });
+  if (result.code === 0) return [];
+  if (result.code !== 1) return null;
+  return result.stdout.split('\n').slice(1).filter(Boolean).filter((file) => !LOCKFILES.test(file));
 }

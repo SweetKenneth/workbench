@@ -47,11 +47,11 @@ Then follow [docs/SETUP.md](docs/SETUP.md) to reach it from your iPhone over Tai
 
 ## How a change flows
 
-1. **Import** a repository. It is cloned with its full history and a working branch such as `wb/20261130-0849-session-0b54` is created. Your default branch is never pushed to from the workspace.
+1. **Import** a repository. It is cloned with its full history. Agents work on a local working branch, and the app keeps it in step with your base branch (usually `main`) on GitHub: changes made elsewhere, like Lovable, come in with Get latest (automatically when nothing here could be lost), and Send puts your work straight on `main`. Projects can switch to pull requests instead.
 2. **Plan.** The agent reads the code and proposes a plan. It cannot write: the agent runs in read-only mode, a tool policy refuses writes, and a third check confirms the working tree did not change.
 3. **Build.** After you approve the plan, the agent edits files inside the project only. Each run ends in a git checkpoint, then the type check runs and, if you allow it, one bounded repair attempt.
 4. **Review** the diff against your base branch, the live preview and the checks. Restore any checkpoint without losing history.
-5. **Ship.** Pushing the working branch, opening a draft pull request, deploying a Vercel preview, and the separate production deploy each need you to type a confirmation phrase. Pushes never force.
+5. **Ship.** Sending to `main` (or pushing a branch for a pull request), deploying a Vercel preview, and the separate production deploy each need you to type a confirmation phrase. Pushes never force, so nothing on GitHub is ever overwritten.
 
 ## Status
 

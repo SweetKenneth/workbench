@@ -17,7 +17,7 @@ import { config } from './config.js';
 import { audit } from './audit.js';
 import { emit } from './events.js';
 import { engine, followEngineEvents, type EngineEvent } from './engine.js';
-import { git, headSha, isProtectedBranch, currentBranch } from './git.js';
+import { git, gitOk, headSha, isProtectedBranch, currentBranch, newWorkingBranchName } from './git.js';
 import { projectDir, readMeta } from './projects.js';
 import { governanceCheck } from './governance.js';
 import { HttpError, newId, readJsonFile } from './util.js';
@@ -114,9 +114,13 @@ export async function startRun(projectId: string, input: StartRunInput): Promise
 
   const meta = readMeta(projectId);
   const dir = projectDir(projectId);
-  const branch = await currentBranch(dir).catch(() => 'unknown');
+  let branch = await currentBranch(dir).catch(() => 'unknown');
   if (input.mode === 'build' && meta.source === 'github' && isProtectedBranch(branch, meta.repo?.defaultBranch ?? null)) {
-    throw new HttpError(409, `You are on ${branch}, a protected branch. Start a working branch before building.`, 'protected_branch');
+    // Agents never commit on the base branch itself: move to a working branch from right here, keeping every change
+    const working = newWorkingBranchName('session');
+    await gitOk(dir, ['checkout', '-q', '-b', working]);
+    audit({ action: 'git.branch', projectId, outcome: 'ok', detail: { branch: working, from: branch, automatic: true } });
+    branch = working;
   }
 
   const gate = await governanceCheck({ stage: input.mode === 'plan' ? 'plan' : 'build', projectId, summary: input.prompt.slice(0, 500) });

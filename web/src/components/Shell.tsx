@@ -36,7 +36,7 @@ function DesktopShell({ openImport, openSettings }: { openImport: () => void; op
     const onNavigate = (event: Event) => {
       const screen = (event as CustomEvent<string>).detail;
       if (['agents', 'connections', 'projectsettings', 'security'].includes(screen)) openSettings();
-      else setTab(screen as OutputTab);
+      else if (screen !== 'chat' && screen !== 'home') setTab(screen as OutputTab);
     };
     window.addEventListener('wb:navigate', onNavigate);
     return () => window.removeEventListener('wb:navigate', onNavigate);

@@ -11,8 +11,8 @@ import { audit, readAudit, verifyAudit } from './audit.js';
 import { consumeApproval, requestApproval } from './approvals.js';
 import { checkEngine, engine, engineHealth, engineRequest } from './engine.js';
 import { subscribe } from './events.js';
-import { getJob, listJobs, startJob } from './jobs.js';
-import { branchStatus, diffAgainst, gitOk, isProtectedBranch, pushWorkingBranch, currentBranch } from './git.js';
+import { getJob, isJobRunning, listJobs, startJob } from './jobs.js';
+import { assertNoMerge, branchStatus, diffAgainst, fetchBase, filesWithConflictMarks, git, gitOk, isProtectedBranch, mergeBase, mergeInProgress, predictConflicts, pushHeadToBase, pushWorkingBranch, currentBranch, saveLooseChanges, startMergeForAgent } from './git.js';
 import { githubToken, githubUser, isBranchProtected, listRepos, openPullRequest } from './github.js';
 import { assertProjectId, getProject, importRepository, listProjects, projectDir, readMeta, refreshProfile, startWorkingBranch, writeMeta } from './projects.js';
 import { activeRun, EFFORTS, listRuns, replyStyle, startRun, stopRun, type Agent, type RunMode } from './runs.js';
@@ -326,10 +326,103 @@ route('GET', '/api/v1/projects/:id/search', (ctx) => engine(`/api/repo/${pid(ctx
 
 /* --------------------------------------------------------------------- git */
 
-route('GET', '/api/v1/projects/:id/git/status', async (ctx) => {
+/* GitHub sync. Get latest merges the base branch in; Send pushes straight to the base branch
+   (the default, like Lovable) or, for projects set to pull requests, pushes the working branch.
+   Never forced, never automatic to GitHub: the only automatic step is a fast-forward pull when
+   the workspace has nothing of its own that could be lost. */
+
+const lastFetched = new Map<string, number>();
+const shipMode = (meta: ReturnType<typeof readMeta>): 'base' | 'branch' => (meta.shipTo === 'branch' ? 'branch' : 'base');
+const syncKey = (id: string) => `sync:${id}`;
+
+function githubBase(meta: ReturnType<typeof readMeta>): string {
+  if (meta.source !== 'github' || !meta.repo) throw new HttpError(409, 'Only projects imported from GitHub sync with GitHub.', 'not_github');
+  const base = meta.baseBranch ?? meta.repo.defaultBranch;
+  if (!base) throw new HttpError(409, 'This project has no base branch.', 'no_base');
+  return base;
+}
+
+async function syncStatus(id: string, refresh: boolean) {
+  const meta = readMeta(id);
+  const dir = projectDir(id);
+  let fetchError: string | null = null;
+  let autoUpdated: { count: number; packagesChanged: boolean } | null = null;
+  if (refresh && meta.source === 'github' && meta.repo && !isJobRunning(syncKey(id))) {
+    const base = githubBase(meta);
+    if (Date.now() - (lastFetched.get(id) ?? 0) > 20_000) {
+      try {
+        await fetchBase(dir, base, githubToken());
+        lastFetched.set(id, Date.now());
+      } catch {
+        fetchError = 'Could not reach GitHub just now.';
+      }
+      if (!fetchError && !activeRun(id)) {
+        const before = await branchStatus(dir, base, meta.repo.defaultBranch);
+        // Only when nothing here could be lost: no commits of its own and nothing unsaved
+        if (before.behind > 0 && before.ahead === 0 && before.uncommitted.length === 0) {
+          try {
+            const merged = await mergeBase(dir, base);
+            autoUpdated = { count: merged.merged, packagesChanged: merged.packagesChanged };
+            audit({ action: 'git.pull', projectId: id, outcome: 'ok', detail: { automatic: true, merged: merged.merged, head: merged.head } });
+          } catch {
+            /* left for the Get latest button, which explains what happened */
+          }
+        }
+      }
+    }
+  }
+  const status = await branchStatus(dir, meta.baseBranch, meta.repo?.defaultBranch ?? null);
+  const fetchedAt = lastFetched.get(id);
+  const merging = await mergeInProgress(dir);
+  // Both sides moved: say now whether bringing GitHub in would conflict, so nobody has to tap to find out
+  const conflicts = !merging && status.base && status.behind > 0 && status.ahead > 0 ? await predictConflicts(dir, status.base) : null;
+  return {
+    ...status,
+    merging,
+    conflicts,
+    mode: shipMode(meta),
+    lastFetchedAt: fetchedAt ? new Date(fetchedAt).toISOString() : null,
+    fetchError,
+    autoUpdated,
+    repoUrl: meta.repo?.htmlUrl ?? null,
+  };
+}
+
+route('GET', '/api/v1/projects/:id/git/status', async (ctx) => syncStatus(pid(ctx), ctx.query.get('refresh') === '1'));
+
+route('PUT', '/api/v1/projects/:id/git/mode', async (ctx) => {
+  const id = pid(ctx);
+  const body = await readJson(ctx.req);
+  const mode = str(body.mode, 'mode', { pattern: /^(base|branch)$/ }) as 'base' | 'branch';
+  const meta = readMeta(id);
+  githubBase(meta);
+  writeMeta({ ...meta, shipTo: mode });
+  audit({ action: 'git.mode', projectId: id, outcome: 'ok', detail: { mode } });
+  return syncStatus(id, false);
+});
+
+route('POST', '/api/v1/projects/:id/git/pull', async (ctx) => {
   const id = pid(ctx);
   const meta = readMeta(id);
-  return branchStatus(projectDir(id), meta.baseBranch, meta.repo?.defaultBranch ?? null);
+  const base = githubBase(meta);
+  if (activeRun(id)) throw new HttpError(409, 'The agent is still working. Get the latest when it finishes.', 'busy');
+  await assertNoMerge(projectDir(id));
+  const job = startJob('pull', id, async (log) => {
+    const dir = projectDir(id);
+    log(`Checking GitHub for new changes on ${base}…`);
+    await fetchBase(dir, base, githubToken());
+    lastFetched.set(id, Date.now());
+    const status = await branchStatus(dir, base, meta.repo!.defaultBranch);
+    if (status.behind === 0) {
+      log('Already up to date.');
+      return { merged: 0, saved: [] };
+    }
+    const saved = await saveLooseChanges(dir, 'Save workspace changes before getting the latest');
+    if (saved.length) log(`Saved ${saved.length} unsaved ${saved.length === 1 ? 'file' : 'files'} first: ${saved.slice(0, 5).join(', ')}`);
+    const merged = await mergeBase(dir, base, log);
+    return { ...merged, saved };
+  }, { exclusiveKey: syncKey(id), detail: { base } });
+  return { jobId: job.id };
 });
 route('GET', '/api/v1/projects/:id/git/diff', async (ctx) => {
   const id = pid(ctx);
@@ -370,46 +463,155 @@ route('POST', '/api/v1/projects/:id/git/branch', async (ctx) => {
 });
 route('POST', '/api/v1/projects/:id/git/fetch', async (ctx) => {
   const id = pid(ctx);
-  const meta = readMeta(id);
-  if (!meta.baseBranch) throw new HttpError(409, 'No base branch', 'no_base');
-  await gitOk(projectDir(id), ['fetch', '--quiet', 'origin', `${meta.baseBranch}:refs/remotes/origin/${meta.baseBranch}`], { token: githubToken(), timeoutMs: 180_000 });
-  return branchStatus(projectDir(id), meta.baseBranch, meta.repo?.defaultBranch ?? null);
+  lastFetched.delete(id);
+  return syncStatus(id, true);
 });
 
 async function pushPlan(id: string) {
   const meta = readMeta(id);
-  if (meta.source !== 'github' || !meta.repo) throw new HttpError(409, 'Only projects imported from GitHub can be pushed from here.', 'not_github');
+  const base = githubBase(meta);
+  if (activeRun(id)) throw new HttpError(409, 'The agent is still working. Send when it finishes.', 'busy');
   const dir = projectDir(id);
+  await assertNoMerge(dir);
+  const mode = shipMode(meta);
   const branch = await currentBranch(dir);
-  const extra = (await isBranchProtected(meta.repo.fullName, branch).catch(() => false)) ? [branch] : [];
-  if (isProtectedBranch(branch, meta.repo.defaultBranch, extra)) throw new HttpError(403, `${branch} is protected and is never pushed from the workspace.`, 'protected_branch');
-  const status = await branchStatus(dir, meta.baseBranch, meta.repo.defaultBranch);
-  if (status.uncommitted.length) throw new HttpError(409, 'There are uncommitted changes. Wait for the run to checkpoint them.', 'dirty');
-  return { meta, branch, status, extra };
+  const status = await branchStatus(dir, base, meta.repo!.defaultBranch);
+  if (mode === 'base') {
+    if (status.ahead === 0 && status.uncommitted.length === 0) throw new HttpError(409, `Nothing new to send. GitHub's ${base} already has everything here.`, 'nothing_to_send');
+    if (config.gitHost === 'https://github.com' && (await isBranchProtected(meta.repo!.fullName, base).catch(() => false))) {
+      throw new HttpError(409, `GitHub only takes pull requests on ${base} for this repository (branch protection is on). Switch Send to "Pull request" on the Ship screen.`, 'base_protected');
+    }
+    return { meta, base, mode, branch, status, extra: [] as string[] };
+  }
+  const extra = (await isBranchProtected(meta.repo!.fullName, branch).catch(() => false)) ? [branch] : [];
+  if (isProtectedBranch(branch, meta.repo!.defaultBranch, extra)) throw new HttpError(403, `${branch} is protected and is never pushed from the workspace. Start a new working branch.`, 'protected_branch');
+  return { meta, base, mode, branch, status, extra };
 }
 
 route('POST', '/api/v1/projects/:id/git/push/approval', async (ctx) => {
   const id = pid(ctx);
-  const { meta, branch, status } = await pushPlan(id);
-  return requestApproval('git.push', id, { branch, head: status.head }, [
-    `Push ${branch} to github.com/${meta.repo!.fullName}.`,
-    `${status.ahead} commit(s) ahead of ${meta.baseBranch}. Head ${status.head?.slice(0, 7)}.`,
-    'Plain push only: if GitHub has commits this workspace lacks, the push is refused and nothing is overwritten.',
-    `${meta.repo!.defaultBranch} is not touched. Merging stays on GitHub.`,
+  const { meta, base, mode, branch, status } = await pushPlan(id);
+  const repo = meta.repo!.fullName;
+  const changes = (n: number) => `${n} ${n === 1 ? 'change' : 'changes'}`;
+  if (mode === 'base') {
+    return requestApproval('git.push', id, { mode, base, head: status.head }, [
+      `Send ${changes(status.ahead)} straight to ${base} on github.com/${repo}.`,
+      ...(status.uncommitted.length ? [`Also saves ${status.uncommitted.length} unsaved ${status.uncommitted.length === 1 ? 'file' : 'files'}: ${status.uncommitted.slice(0, 4).join(', ')}${status.uncommitted.length > 4 ? '…' : ''}`] : []),
+      ...(status.behind ? [`GitHub has ${changes(status.behind)} this workspace hasn't seen. They're brought in first.`] : ['GitHub is checked for newer changes first and they are brought in.']),
+      `Lovable and anything else that follows ${base} picks this up.${meta.vercel ? ' If Vercel deploys ' + base + ' to production, this goes live.' : ''}`,
+      'Never forced: nothing on GitHub is overwritten.',
+    ], 'push');
+  }
+  return requestApproval('git.push', id, { mode, branch, head: status.head }, [
+    `Push ${branch} to github.com/${repo} for a pull request.`,
+    `${changes(status.ahead)} not on ${base} yet.`,
+    'Never forced: if GitHub has commits this workspace lacks, nothing is overwritten.',
+    `${base} is not touched. Merge the pull request on GitHub.`,
   ], 'push');
 });
 route('POST', '/api/v1/projects/:id/git/push', async (ctx) => {
   const id = pid(ctx);
   const body = await readJson(ctx.req);
-  const { meta, branch, status, extra } = await pushPlan(id);
-  consumeApproval(body.approvalId, body.confirm, 'git.push', id, { branch, head: status.head });
+  const { meta, base, mode, branch, status, extra } = await pushPlan(id);
+  consumeApproval(body.approvalId, body.confirm, 'git.push', id, mode === 'base' ? { mode, base, head: status.head } : { mode, branch, head: status.head });
+  const token = githubToken();
+  const dir = projectDir(id);
   const job = startJob('push', id, async (log) => {
-    const result = await pushWorkingBranch(projectDir(id), meta.repo!.defaultBranch, githubToken(), extra, (line) => log(line));
-    log(`Pushed ${result.branch} at ${result.head?.slice(0, 7)}.`);
-    return { ...result, compareUrl: `${meta.repo!.htmlUrl}/compare/${encodeURIComponent(meta.baseBranch ?? meta.repo!.defaultBranch)}...${encodeURIComponent(result.branch)}` };
-  }, { exclusiveKey: `push:${id}`, detail: { branch } });
+    const saved = await saveLooseChanges(dir, 'Save workspace changes');
+    if (saved.length) log(`Saved ${saved.length} unsaved ${saved.length === 1 ? 'file' : 'files'}: ${saved.slice(0, 5).join(', ')}`);
+    if (mode === 'branch') {
+      const result = await pushWorkingBranch(dir, meta.repo!.defaultBranch, token, extra, (line) => log(line));
+      log(`Pushed ${result.branch} at ${result.head?.slice(0, 7)}.`);
+      return { ...result, mode, compareUrl: `${meta.repo!.htmlUrl}/compare/${encodeURIComponent(base)}...${encodeURIComponent(result.branch)}` };
+    }
+    let merged = 0;
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      log(attempt === 1 ? `Checking GitHub for newer changes on ${base}…` : 'GitHub moved on while sending. Getting the newest and trying again…');
+      await fetchBase(dir, base, token);
+      lastFetched.set(id, Date.now());
+      merged += (await mergeBase(dir, base, log)).merged;
+      const ahead = Number(await gitOk(dir, ['rev-list', '--count', `origin/${base}..HEAD`])) || 0;
+      const marked = await filesWithConflictMarks(dir, base);
+      if (marked.length) {
+        throw new HttpError(409, `${marked.slice(0, 3).join(', ')}${marked.length > 3 ? ` and ${marked.length - 3} more` : ''} still ${marked.length === 1 ? 'has' : 'have'} conflict marks (<<<<<<<). Nothing was sent. Ask the agent to finish combining ${marked.length === 1 ? 'it' : 'them'}.`, 'conflict_marks', { files: marked });
+      }
+      if (ahead === 0) {
+        log(`GitHub's ${base} already has everything.`);
+        return { mode, base, sent: 0, merged, head: status.head, url: `${meta.repo!.htmlUrl}/commits/${encodeURIComponent(base)}` };
+      }
+      log(`Sending ${ahead} ${ahead === 1 ? 'change' : 'changes'} to ${base}…`);
+      const pushed = await pushHeadToBase(dir, base, token, (line) => log(line));
+      if (pushed.ok) {
+        await git(dir, ['branch', '--quiet', `--set-upstream-to=origin/${base}`]);
+        const head = await gitOk(dir, ['rev-parse', 'HEAD']);
+        log(`Sent. ${base} on GitHub is now at ${head.slice(0, 7)}.`);
+        return { mode, base, sent: ahead, merged, head, url: `${meta.repo!.htmlUrl}/commits/${encodeURIComponent(base)}` };
+      }
+      if (pushed.reason === 'protected') throw new HttpError(409, `GitHub only takes pull requests on ${base} for this repository (branch protection is on). Switch Send to "Pull request" on the Ship screen.`, 'base_protected');
+      if (pushed.reason === 'failed') throw new HttpError(502, `Send failed: ${pushed.message} (full output in Logs)`, 'push_failed');
+    }
+    throw new HttpError(409, `GitHub kept changing while sending. Nothing was overwritten. Try again in a minute.`, 'push_rejected');
+  }, { exclusiveKey: syncKey(id), detail: { mode, base, branch } });
   return { jobId: job.id };
 });
+
+/** After a conflict: start the merge and have the agent combine the marked files. The run's checkpoint finishes the merge. */
+route('POST', '/api/v1/projects/:id/git/combine', async (ctx) => {
+  const id = pid(ctx);
+  const meta = readMeta(id);
+  const base = githubBase(meta);
+  if (activeRun(id) || isJobRunning(syncKey(id))) throw new HttpError(409, 'Something is still running for this project. Try again when it finishes.', 'busy');
+  const dir = projectDir(id);
+  await assertNoMerge(dir);
+  await saveLooseChanges(dir, 'Save workspace changes before combining with GitHub');
+  await fetchBase(dir, base, githubToken());
+  lastFetched.set(id, Date.now());
+  const { files, merged } = await startMergeForAgent(dir, base);
+  audit({ action: 'git.combine', projectId: id, outcome: 'ok', detail: { files, merged } });
+  if (merged) return { merged: true, files: [], run: null };
+  const prompt = [
+    `Combine GitHub's latest ${base} with the work here. These files have conflict marks: ${files.slice(0, 40).join(', ')}${files.length > 40 ? ` and ${files.length - 40} more` : ''}.`,
+    `Keep what both sides added. Where they truly contradict, keep GitHub's side (often a Lovable edit) and tell me. Remove every conflict mark, don't run git commands, and make sure it still type-checks.`,
+  ].join('\n\n');
+  try {
+    const run = await startRun(id, { prompt, mode: 'build', agent: meta.settings.agent, model: meta.settings.model, effort: meta.settings.effort });
+    return { merged: false, files, run };
+  } catch (error) {
+    await git(dir, ['merge', '--abort']);
+    throw error;
+  }
+});
+route('POST', '/api/v1/projects/:id/git/merge/abort', async (ctx) => {
+  const id = pid(ctx);
+  if (activeRun(id)) throw new HttpError(409, 'Stop the agent first, then cancel combining.', 'busy');
+  const dir = projectDir(id);
+  if (!(await mergeInProgress(dir))) return syncStatus(id, false);
+  await gitOk(dir, ['merge', '--abort']);
+  audit({ action: 'git.merge_abort', projectId: id, outcome: 'ok' });
+  return syncStatus(id, false);
+});
+
+/** After a conflict: keep GitHub's version and carry on from there. The workspace's own work stays on its old branch. */
+route('POST', '/api/v1/projects/:id/git/use-github', async (ctx) => {
+  const id = pid(ctx);
+  const meta = readMeta(id);
+  const base = githubBase(meta);
+  if (activeRun(id)) throw new HttpError(409, 'The agent is still working. Try again when it finishes.', 'busy');
+  const job = startJob('pull', id, async (log) => {
+    const dir = projectDir(id);
+    const previous = await currentBranch(dir);
+    await assertNoMerge(dir);
+    await saveLooseChanges(dir, 'Save workspace changes before switching to GitHub\'s version');
+    await fetchBase(dir, base, githubToken());
+    lastFetched.set(id, Date.now());
+    const result = await startWorkingBranch(id, 'from-github');
+    log(`Now on GitHub's latest ${base}. Your earlier work is kept on ${previous}.`);
+    audit({ action: 'git.use_github', projectId: id, outcome: 'ok', detail: { previous, ...result } });
+    return { previous, ...result };
+  }, { exclusiveKey: syncKey(id), detail: { base } });
+  return { jobId: job.id };
+});
+
 route('POST', '/api/v1/projects/:id/git/pull-request', async (ctx) => {
   const id = pid(ctx);
   const body = await readJson(ctx.req);
@@ -486,10 +688,16 @@ async function deployPlan(id: string, target: 'preview' | 'production') {
   const meta = readMeta(id);
   if (!meta.repo || !meta.vercel) throw new HttpError(409, 'Link a Vercel project first.', 'not_linked');
   const dir = projectDir(id);
-  const ref = target === 'production' ? meta.repo.defaultBranch : await currentBranch(dir);
+  const base = meta.baseBranch ?? meta.repo.defaultBranch;
+  // Sending straight to main means main is what is on GitHub, so previews build main too
+  const ref = target === 'production' ? meta.repo.defaultBranch : shipMode(meta) === 'base' ? base : await currentBranch(dir);
   if (target === 'preview') {
-    const status = await branchStatus(dir, meta.baseBranch, meta.repo.defaultBranch);
-    if (status.upstream === null || (status.unpushed ?? 0) > 0) throw new HttpError(409, 'Push the working branch first. Vercel builds what is on GitHub.', 'not_pushed');
+    const status = await branchStatus(dir, base, meta.repo.defaultBranch);
+    if (shipMode(meta) === 'base') {
+      if (status.ahead > 0) throw new HttpError(409, `Send your changes to ${base} first. Vercel builds what is on GitHub.`, 'not_pushed');
+    } else if (status.upstream === null || (status.unpushed ?? 0) > 0) {
+      throw new HttpError(409, 'Push the working branch first. Vercel builds what is on GitHub.', 'not_pushed');
+    }
   }
   return { meta, ref };
 }

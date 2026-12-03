@@ -19,16 +19,23 @@ Two different things deploy here: **the workspace itself**, and **your apps** bu
 ## Your apps
 
 ```
-GitHub default branch ──import──▶ workspace working branch (wb/...)
+Straight to main (the default, works alongside Lovable):
+
+GitHub main ──Get latest (automatic when nothing here could be lost)──▶ workspace
                                    plan → build → checkpoints → review
-                       ◀──push (approval, never force)──
-GitHub wb/... branch ──Vercel preview deploy (approval)──▶ preview URL
-GitHub pull request ──you review and merge on GitHub──▶ default branch
-Vercel production ◀── Vercel's Git integration on merge, or the workspace's production deploy (separate approval) of the default branch as it is on GitHub
+GitHub main ◀──Send (approval, brings in newer GitHub commits first, never force)──
+Lovable, Vercel and anything else that follows main pick it up from there
+
+Pull request mode (Ship > Send goes to > Pull request):
+
+workspace working branch (wb/...) ──push (approval, never force)──▶ GitHub wb/... branch
+GitHub pull request ──you review and merge on GitHub──▶ main
 ```
 
-- The workspace never pushes to the default branch or any protected branch, never force-pushes, and builds production only from the default branch on GitHub. What reaches production has always been merged on GitHub first.
-- Start the next change on a fresh working branch from Ship > New working branch; it starts from the latest default branch on GitHub.
+- Nothing is ever force-pushed. If GitHub moved on while sending, the newer commits are brought in and the send tries again.
+- When GitHub and the workspace changed the same lines, nothing is changed until you choose: let the agent combine them, use GitHub's version (your work stays on its own branch), or send yours as a pull request. Files with conflict marks are never sent.
+- If GitHub protects `main` (pull requests required), Send says so and the project switches to pull requests with one tap.
+- If Vercel deploys `main` to production, sending to `main` goes live; the confirmation says so.
 
 ## Moving an app off Lovable
 

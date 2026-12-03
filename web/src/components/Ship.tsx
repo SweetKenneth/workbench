@@ -3,13 +3,13 @@ import { get, pollJob, post } from '../api';
 import { useWorkspace } from '../store';
 import { Icon } from '../icons';
 import { navigate, timeAgo, useApproval } from './ui';
+import { SyncCard } from './Sync';
 
 export function Ship() {
   const { projectId, project, git, refreshGit, notify, status, revision, run, refreshProject } = useWorkspace();
   const { ask, element } = useApproval();
   const [vercel, setVercel] = useState<any>(null);
   const [vercelProjects, setVercelProjects] = useState<any[] | null>(null);
-  const [lastPush, setLastPush] = useState<any>(null);
   const [jobLog, setJobLog] = useState<string[]>([]);
   const [busy, setBusy] = useState('');
   const [prTitle, setPrTitle] = useState('');
@@ -38,18 +38,6 @@ export function Ship() {
     return job;
   };
 
-  const push = () =>
-    ask({
-      title: 'Push working branch',
-      approvalPath: `/api/v1/projects/${projectId}/git/push/approval`,
-      actionLabel: 'Push',
-      run: async (approvalId, confirm) => {
-        const { jobId } = await post(`/api/v1/projects/${projectId}/git/push`, { approvalId, confirm });
-        const job = await runJob(jobId, 'Push');
-        if (job.status === 'succeeded') setLastPush(job.result);
-      },
-    }).catch((error) => notify((error as Error).message, 'error'));
-
   const deploy = (target: 'preview' | 'production') =>
     ask({
       title: target === 'production' ? 'Deploy to production' : 'Deploy a preview',
@@ -64,38 +52,26 @@ export function Ship() {
       },
     }).catch((error) => notify((error as Error).message, 'error'));
 
-  const pushed = git && git.upstream && git.unpushed === 0;
+  const mode = git?.mode ?? 'base';
+  // "On GitHub" means: main has everything (straight to main), or the working branch is pushed (pull requests)
+  const pushed = Boolean(git && (mode === 'base' ? git.ahead === 0 && git.uncommitted.length === 0 : git.upstream && git.unpushed === 0));
   const vercelConnected = status?.connections?.vercel?.set;
-  const githubConnected = status?.connections?.github?.set;
 
   return (
     <div className="ship">
+      <SyncCard />
+
+      {mode === 'branch' && (
       <section className="ship-step">
-        <h3><Icon name="branch" size={16} /> Branch</h3>
-        {git ? (
-          <dl className="kv">
-            <dt>Working branch</dt><dd><code>{git.branch}</code>{git.isProtected && <span className="bad small"> protected</span>}</dd>
-            <dt>Base</dt><dd><code>{git.base ?? project.repo.defaultBranch}</code>, {git.ahead} commit{git.ahead === 1 ? '' : 's'} ahead{git.behind ? `, ${git.behind} behind` : ''}</dd>
-            <dt>On GitHub</dt><dd>{git.upstream ? (git.unpushed ? `${git.unpushed} ${git.unpushed === 1 ? 'commit' : 'commits'} waiting to push` : 'Up to date') : 'Not pushed yet'}</dd>
-          </dl>
-        ) : <p className="muted">Reading git status…</p>}
-        <div className="row-actions">
-          {githubConnected ? (
-            <button className="btn primary" disabled={!git || git.isProtected || git.ahead === 0 || Boolean(busy) || Boolean(run)} onClick={() => void push()}>
-              <Icon name="upload" size={15} /> Push branch
-            </button>
-          ) : (
-            <button className="btn primary" onClick={() => navigate('connections')}>
-              <Icon name="github" size={15} /> Connect GitHub to push
-            </button>
-          )}
-          {branchName === null && (
+        <h3><Icon name="branch" size={16} /> Working branch</h3>
+        {git && <p className="small"><code>{git.branch}</code>{git.upstream ? (git.unpushed ? `, ${git.unpushed} ${git.unpushed === 1 ? 'commit' : 'commits'} not pushed` : ', pushed') : ', not pushed yet'}</p>}
+        {branchName === null ? (
+          <div className="row-actions">
             <button className="btn" disabled={Boolean(busy) || Boolean(run)} onClick={() => setBranchName('next-change')}>
               <Icon name="branch" size={15} /> New working branch
             </button>
-          )}
-        </div>
-        {branchName !== null && (
+          </div>
+        ) : (
           <form
             className="inline-form"
             onSubmit={async (event) => {
@@ -116,11 +92,10 @@ export function Ship() {
             <button className="btn ghost" type="button" onClick={() => setBranchName(null)}>Cancel</button>
           </form>
         )}
-        {git?.ahead === 0 && githubConnected && <p className="muted small">Nothing to push yet. Builds add commits to this branch.</p>}
-        <p className="muted small">Pushes never force and never touch {project.repo.defaultBranch}. Merging happens on GitHub.</p>
-        {lastPush?.compareUrl && <a className="link" href={lastPush.compareUrl} target="_blank" rel="noreferrer">Compare on GitHub</a>}
       </section>
+      )}
 
+      {mode === 'branch' && (
       <section className="ship-step">
         <h3><Icon name="github" size={16} /> Pull request</h3>
         <div className="inline-form">
@@ -145,12 +120,13 @@ export function Ship() {
         {!pushed && <p className="muted small">Push the branch first.</p>}
         {pr && <a className="btn wide pr-link" href={pr.url} target="_blank" rel="noreferrer"><Icon name="external" size={15} /> Open pull request #{pr.number} on GitHub</a>}
       </section>
+      )}
 
       <section className="ship-step">
         <h3><Icon name="ship" size={16} /> Vercel</h3>
         {!vercelConnected ? (
           <div>
-            <p className="muted small">Connect Vercel to deploy previews from your working branch.</p>
+            <p className="muted small">Connect Vercel to deploy previews of what's on GitHub.</p>
             <div className="row-actions"><button className="btn" onClick={() => navigate('connections')}>Connect Vercel</button></div>
           </div>
         ) : !vercel?.linked ? (
@@ -188,7 +164,7 @@ export function Ship() {
               <button className="btn primary" disabled={!pushed || Boolean(busy)} onClick={() => void deploy('preview')}>Deploy preview</button>
               <button className="btn danger-outline" disabled={Boolean(busy)} onClick={() => void deploy('production')}>Production…</button>
             </div>
-            {!pushed && <p className="muted small">Vercel builds what is on GitHub, so push first.</p>}
+            {!pushed && <p className="muted small">Vercel builds what is on GitHub, so send your changes first.</p>}
             <ul className="deploy-list">
               {(vercel.deployments ?? []).slice(0, 8).map((d: any) => (
                 <li key={d.id}>

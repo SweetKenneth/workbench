@@ -55,10 +55,12 @@ Honest limit: the Claude Code policy is pattern based. A determined agent could 
 ### Git and GitHub
 
 - Credentials reach git through `GIT_ASKPASS` from the environment of a single command: never in a URL, an argument, or `.git/config`.
-- The only push is a plain push of the current `wb/` working branch. There is no force option anywhere in the gateway, and the engine's own force-push fallback was removed.
-- Protected branches are never pushed: the repository's default branch, `main`, `master`, `production`, `prod`, `release`, `live`, `gh-pages`, and anything GitHub reports as protected.
-- If GitHub has commits the workspace does not, the push is refused and nothing is overwritten.
-- Merging into production branches happens on GitHub, through a pull request you review.
+- Pushes are plain pushes, never forced. There is no force option anywhere in the gateway, and the engine's own force-push fallback was removed. If GitHub has commits the workspace does not, the push is refused and nothing is overwritten.
+- Every push needs your approval: a server-issued phrase bound to the project, the target and the exact commit, single use.
+- Send (the default) pushes to the project's base branch, usually `main`, so work made here and in Lovable stays in one place. It first brings in GitHub's newer commits, and refuses to send any file that still has conflict marks. Nothing reaches GitHub automatically: the only automatic step is pulling GitHub's changes in when the workspace has nothing of its own to lose.
+- In pull request mode, only the `wb/` working branch is pushed; protected branches (`main`, `master`, `production`, `prod`, `release`, `live`, `gh-pages`, and anything GitHub reports as protected) are refused, and merging happens on GitHub.
+- Agents themselves still cannot run git commands that change history, branches or remotes. When they combine a conflict they only edit files; the workspace finishes the merge.
+- Agents never commit on the base branch itself: a build started there moves to a new working branch first.
 
 ### Approvals
 

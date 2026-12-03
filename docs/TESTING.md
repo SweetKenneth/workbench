@@ -38,6 +38,9 @@ WORKBENCH_DATA_DIR=/tmp/wbtest/gateway-data WORKBENCH_GIT_HOST=file:///tmp/wbtes
 # 4. Suites
 node scripts/test/e2e.mjs
 node scripts/test/e2e-database.mjs <projectId> /tmp/wbtest/db   # needs the fixtures described in the script header
+# GitHub sync with Lovable stood in for by a second clone (11 checks, makes its own throwaway repository)
+node scripts/test/e2e-sync.mjs
+
 # Image Studio against a stand-in Cloudflare API (start the gateway with WORKBENCH_CLOUDFLARE_API=http://127.0.0.1:4610)
 node scripts/test/e2e-images.mjs <projectId>
 ```

@@ -46,7 +46,8 @@ interface WorkspaceValue {
   refreshProjects: () => Promise<void>;
   selectProject: (id: string | null) => void;
   refreshProject: () => Promise<void>;
-  refreshGit: () => Promise<void>;
+  /** refresh=true also checks GitHub for new changes (the server limits how often) */
+  refreshGit: (refresh?: boolean) => Promise<void>;
   refreshPreview: () => Promise<void>;
   loadOlderMessages: () => Promise<void>;
   setSelection: (selection: Selection | null) => void;
@@ -164,16 +165,23 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     }
   }, [notify]);
 
-  const refreshGit = useCallback(async () => {
+  const refreshGit = useCallback(async (refresh?: boolean) => {
     const id = currentId.current;
     if (!id) return;
     try {
-      const result = await get(`/api/v1/projects/${id}/git/status`);
-      if (currentId.current === id) setGit(result);
+      const result: GitStatus = await get(`/api/v1/projects/${id}/git/status${refresh === true ? '?refresh=1' : ''}`);
+      if (currentId.current !== id) return;
+      setGit(result);
+      if (result.autoUpdated?.count) {
+        const n = result.autoUpdated.count;
+        notify(`⬇️ Brought in ${n} new ${n === 1 ? 'change' : 'changes'} from GitHub`, 'success');
+        if (result.autoUpdated.packagesChanged) notify('📦 New packages came in. Restart the preview to install them.', 'info');
+        setRevision((value) => value + 1);
+      }
     } catch {
       if (currentId.current === id) setGit(null);
     }
-  }, []);
+  }, [notify]);
 
   const refreshPreview = useCallback(async () => {
     const id = currentId.current;
@@ -224,7 +232,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     setRunStatusText('');
     if (!projectId) return;
     void refreshProject();
-    void refreshGit();
+    void refreshGit(true);
     void refreshPreview();
     void loadMessages(projectId).catch(() => undefined);
     void get(`/api/v1/projects/${projectId}/runs`).then((result) => {
@@ -302,6 +310,22 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       setConnected(false);
     };
   }, [projectId, refreshGit, refreshPreview, notify]);
+
+  // Coming back from Lovable (or anywhere) checks GitHub for new changes
+  useEffect(() => {
+    if (!projectId) return;
+    const check = () => {
+      if (document.visibilityState === 'visible') void refreshGit(true);
+    };
+    document.addEventListener('visibilitychange', check);
+    window.addEventListener('focus', check);
+    const timer = window.setInterval(check, 180_000);
+    return () => {
+      document.removeEventListener('visibilitychange', check);
+      window.removeEventListener('focus', check);
+      window.clearInterval(timer);
+    };
+  }, [projectId, refreshGit]);
 
   useEffect(() => {
     void refreshStatus();

@@ -36,7 +36,7 @@ export function Changes() {
       {error && <p className="form-error pad">{error}</p>}
       {data && data.files.length === 0 && (
         <Empty icon="branch" title={against === 'base' ? 'No changes on this branch yet' : 'Nothing uncommitted'}>
-          {against === 'base' ? `${git?.branch ?? 'The working branch'} matches ${project?.baseBranch ?? 'its base'}.` : 'Every change is in a checkpoint.'}
+          {against === 'base' ? (git?.mode === 'base' ? `Everything here is already on ${project?.baseBranch ?? 'GitHub'}.` : `${git?.branch ?? 'The working branch'} matches ${project?.baseBranch ?? 'its base'}.`) : 'Every change is in a checkpoint.'}
         </Empty>
       )}
       {data && data.files.length > 0 && <DiffView diff={data.diff} truncated={data.truncated} onOpenFile={(path, line) => editor.open(path, line)} />}
