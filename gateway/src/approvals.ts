@@ -22,7 +22,9 @@ export type ApprovalAction =
   | 'checkpoint.restore'
   | 'database.copy_secrets'
   | 'database.copy_storage'
-  | 'database.deploy_functions';
+  | 'database.deploy_functions'
+  | 'project.remove'
+  | 'system.update';
 
 interface Approval {
   id: string;

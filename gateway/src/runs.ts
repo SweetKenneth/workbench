@@ -21,6 +21,9 @@ import { git, gitOk, headSha, isProtectedBranch, currentBranch, newWorkingBranch
 import { projectDir, readMeta } from './projects.js';
 import { governanceCheck } from './governance.js';
 import { HttpError, newId, readJsonFile } from './util.js';
+import { pickModel, type AutoPick } from './auto.js';
+import { autoContext, learnFromRateLimit, learnFromRun } from './modelstate.js';
+import { agentContext } from './knowledge.js';
 
 export type RunMode = 'plan' | 'build';
 export type Agent = 'claude' | 'codex';
@@ -57,6 +60,10 @@ export interface RunRecord {
   diagnostics: { ok: boolean; errorCount: number } | null;
   startedAt: string;
   finishedAt: string | null;
+  /** Set when Auto chose the agent, model and effort, with the reason shown beside the reply */
+  auto?: AutoPick | null;
+  /** The run this one retried on another model after a limit or refusal */
+  retryOf?: string | null;
 }
 
 const runs = new Map<string, RunRecord>();
@@ -82,6 +89,10 @@ export function listRuns(projectId: string, limit = 30): RunRecord[] {
   return [...byId.values()].sort((a, b) => b.startedAt.localeCompare(a.startedAt)).slice(0, limit);
 }
 
+export function anyActiveRun(): RunRecord | null {
+  return [...runs.values()].find((run) => run.status === 'running') ?? null;
+}
+
 export function activeRun(projectId: string): RunRecord | null {
   return [...runs.values()].find((run) => run.projectId === projectId && run.status === 'running') ?? null;
 }
@@ -105,6 +116,18 @@ export interface StartRunInput {
   kind?: 'user' | 'repair';
   repairOf?: string | null;
   repairAttempt?: number;
+  retryOf?: string | null;
+}
+
+/** What a run was started with, kept until it finishes so an Auto run can be retried on another model */
+const inputs = new Map<string, StartRunInput>();
+
+/** Null or "auto" means Auto picks the agent, model and effort for this request */
+export const isAuto = (model: string | null | undefined) => !model || model === 'auto';
+
+function recentFailures(projectId: string): number {
+  const since = Date.now() - 2 * 3600_000;
+  return listRuns(projectId, 20).filter((run) => run.mode === 'build' && run.status === 'failed' && run.kind === 'user' && Date.parse(run.finishedAt ?? run.startedAt) > since).length;
 }
 
 export async function startRun(projectId: string, input: StartRunInput): Promise<RunRecord> {
@@ -131,15 +154,36 @@ export async function startRun(projectId: string, input: StartRunInput): Promise
     instruction += `\n\nSelected element in the live preview (route ${input.selection.route}): <${input.selection.tag}> matching \`${input.selection.selector}\`${input.selection.text ? ` with text "${input.selection.text}"` : ''}. Apply the request to this element.`;
   }
 
+  // Auto: choose the agent, model and effort for this request (see auto.ts)
+  let agent = input.agent;
+  let model = input.model;
+  let effort = input.effort;
+  let pick: AutoPick | null = null;
+  if (isAuto(input.model)) {
+    const context = await autoContext(input.agent);
+    pick = pickModel({
+      mode: input.mode,
+      prompt: input.prompt,
+      images: input.images?.length ?? 0,
+      selection: Boolean(input.selection),
+      kind: input.kind ?? 'user',
+      repairAttempt: input.repairAttempt ?? 0,
+      recentFailures: recentFailures(projectId),
+    }, context);
+    agent = pick.agent;
+    model = pick.model;
+    effort = pick.effort;
+  }
+
   const run: RunRecord = {
     id: newId('run'),
     projectId,
     mode: input.mode,
-    agent: input.agent,
-    model: input.model,
-    modelName: null,
+    agent,
+    model,
+    modelName: pick?.modelName ?? null,
     replyStyle: replyStyle(),
-    effort: input.effort,
+    effort,
     prompt: input.prompt,
     kind: input.kind ?? 'user',
     repairOf: input.repairOf ?? null,
@@ -155,8 +199,11 @@ export async function startRun(projectId: string, input: StartRunInput): Promise
     diagnostics: null,
     startedAt: new Date().toISOString(),
     finishedAt: null,
+    auto: pick,
+    retryOf: input.retryOf ?? null,
   };
   runs.set(run.id, run);
+  inputs.set(run.id, input);
   follow(projectId);
 
   try {
@@ -166,24 +213,26 @@ export async function startRun(projectId: string, input: StartRunInput): Promise
       body: {
         instruction,
         mode: input.mode,
-        cliPreference: input.agent,
-        selectedModel: input.model ?? undefined,
-        reasoningEffort: input.effort ?? undefined,
+        cliPreference: agent,
+        selectedModel: model ?? undefined,
+        reasoningEffort: effort ?? undefined,
         requestId: run.id,
         replyStyle: run.replyStyle,
+        workbenchContext: agentContext(meta.profile),
         images: (input.images ?? []).map((image) => ({ name: image.name, base64_data: image.base64, mime_type: image.mimeType })),
       },
     });
     if (started?.modelName) run.modelName = String(started.modelName).slice(0, 80);
   } catch (error) {
     runs.delete(run.id);
+    inputs.delete(run.id);
     throw error;
   }
 
   const limit = config.runMaxMinutes * 60_000;
   timers.set(run.id, setTimeout(() => void stopForTimeout(run), limit));
   emit(projectId, 'run.started', { run: run as unknown as Record<string, unknown> });
-  audit({ action: 'run.start', projectId, outcome: 'started', detail: { runId: run.id, mode: run.mode, agent: run.agent, model: run.model, effort: run.effort, branch, kind: run.kind, prompt: run.prompt.slice(0, 2000) } });
+  audit({ action: 'run.start', projectId, outcome: 'started', detail: { runId: run.id, mode: run.mode, agent: run.agent, model: run.model, effort: run.effort, auto: pick ? { tier: pick.tier, reason: pick.reason, notes: pick.notes, score: pick.score } : null, branch, kind: run.kind, prompt: run.prompt.slice(0, 2000) } });
   return run;
 }
 
@@ -245,6 +294,7 @@ function onEngineEvent(projectId: string, event: EngineEvent) {
       run.errors.push('Plan run changed files.');
     }
     if (status === 'error') run.errors.push(String(data.message ?? 'Agent error'));
+    if (status === 'rate_limit') learnFromRateLimit(metadata);
     if (status === 'completed') {
       const message = String(data.message ?? '');
       if (/fail|error|terminated/i.test(message) && !/stopped/i.test(message)) run.errors.push(message);
@@ -283,6 +333,19 @@ async function finish(run: RunRecord, status: RunRecord['status']) {
   if (!activeRun(run.projectId)) {
     followers.get(run.projectId)?.abort();
   }
+  const input = inputs.get(run.id);
+  inputs.delete(run.id);
+  if (status === 'failed') {
+    const learned = learnFromRun(run.agent, run.model, run.errors);
+    // An Auto run that a limit or refusal stopped before it changed anything gets one more try
+    // on the model Auto picks now (the limit is recorded, so it won't pick the same one)
+    if (learned && run.auto && !run.retryOf && run.changedFiles.length === 0 && input) {
+      emit(run.projectId, 'run.notice', { runId: run.id, text: `${run.modelName ?? 'The model'} ${learned.kind === 'limit' ? 'hit a usage limit' : learned.kind === 'credits' ? 'needs extra usage credits' : 'is not available on this plan'}. Trying again on another model.` });
+      await startRun(run.projectId, { ...input, model: null, effort: null, retryOf: run.id }).catch((error) =>
+        emit(run.projectId, 'run.notice', { runId: run.id, text: `Could not retry on another model: ${error instanceof Error ? error.message : String(error)}` }));
+      return;
+    }
+  }
   if (status === 'succeeded' && run.mode === 'build' && run.changedFiles.length > 0) {
     await afterBuild(run).catch((error) => emit(run.projectId, 'diagnostics.error', { message: error instanceof Error ? error.message : String(error) }));
   }
@@ -308,9 +371,9 @@ async function afterBuild(run: RunRecord) {
   await startRun(run.projectId, {
     prompt: `The type check found ${result.errorCount} error(s) after the last change. Fix them without changing behavior beyond what is needed (automatic repair ${attempt} of ${limit}).\n\n${list}`,
     mode: 'build',
-    agent: run.agent,
-    model: run.model,
-    effort: run.effort,
+    agent: run.auto ? meta.settings.agent : run.agent,
+    model: run.auto ? null : run.model,
+    effort: run.auto ? null : run.effort,
     kind: 'repair',
     repairOf: run.repairOf ?? run.id,
     repairAttempt: attempt,

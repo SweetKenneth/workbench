@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { patch, post } from '../api';
 import { useWorkspace } from '../store';
 import { Icon } from '../icons';
 import type { Agent, Mode } from '../types';
 
-export const EFFORT_LABEL: Record<string, string> = { none: 'None', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max', ultra: 'Ultra' };
+import { EFFORT_LABEL, ModelSheet, prettyModel, useAutoPreview } from './Models';
+
+export { EFFORT_LABEL };
 
 interface Attachment {
   name: string;
@@ -18,7 +20,7 @@ function historyKey(projectId: string) {
 }
 
 export function Composer({ mobile, prefill, onSent }: { mobile?: boolean; prefill: { text: string; mode: Mode; nonce: number } | null; onSent: () => void }) {
-  const { project, projectId, models, run, runs, selection, setSelection, notify, refreshProject, git } = useWorkspace();
+  const { project, projectId, models, auto, run, selection, setSelection, notify, refreshProject } = useWorkspace();
   const [text, setText] = useState('');
   const [mode, setMode] = useState<Mode>(() => (localStorage.getItem('wb.mode') as Mode) || 'plan');
   const [agent, setAgent] = useState<Agent>('claude');
@@ -54,16 +56,19 @@ export function Composer({ mobile, prefill, onSent }: { mobile?: boolean; prefil
   const agentModels = models[agent];
   const modelList = agentModels?.models ?? [];
   const current = modelList.find((item) => item.id === model);
-  const efforts = current?.efforts ?? [];
+  const familyName = auto?.claude.families.find((family) => family.model === model || family.family === model)?.name;
+  const isAuto = !model;
+  const autoPick = useAutoPreview(projectId, isAuto && !picker, text, mode, images.length, Boolean(selection));
+  const chipLabel = isAuto
+    ? `✨ Auto${autoPick ? `: ${autoPick.modelName.replace(/^Claude /, '')}` : ''}`
+    : `${agent === 'claude' ? 'Claude' : 'Codex'}, ${(familyName ?? (current?.name && !/^(Opus|Sonnet|Haiku|Fable)$/.test(current.name) ? current.name : prettyModel(model))).replace(/^Claude /, '')}${effort ? `, ${EFFORT_LABEL[effort] ?? effort}` : ''}`;
 
   const persist = (next: { agent?: Agent; model?: string | null; effort?: string | null }) => {
     if (!projectId) return;
     void patch(`/api/v1/projects/${projectId}`, next).then(() => refreshProject()).catch((error) => notify((error as Error).message, 'error'));
   };
 
-  const blockedReason = useMemo(() => {
-    return '';
-  }, [mode, git, project]);
+  const blockedReason = '';
 
   async function send() {
     if (!projectId || !text.trim() || busy || run) return;
@@ -131,56 +136,6 @@ export function Composer({ mobile, prefill, onSent }: { mobile?: boolean; prefil
 
   if (!project) return null;
 
-  const pickers = (
-    <>
-      <select
-        className="select"
-        value={agent}
-        aria-label="Agent"
-        onChange={(e) => {
-          const next = e.target.value as Agent;
-          setAgent(next);
-          setModel('');
-          setEffort('');
-          persist({ agent: next, model: null, effort: null });
-        }}
-      >
-        <option value="claude">{mobile ? 'Claude' : 'Claude Code'}</option>
-        <option value="codex">Codex</option>
-      </select>
-      <select
-        className="select"
-        value={model}
-        aria-label="Model"
-        title={agentModels?.error ?? (agentModels ? `Detected with ${agentModels.source}` : 'Detecting models')}
-        onChange={(e) => {
-          setModel(e.target.value);
-          setEffort('');
-          persist({ model: e.target.value || null, effort: null });
-        }}
-      >
-        <option value="">{mobile ? 'Account default model' : 'Account default'}</option>
-        {modelList.map((item) => (
-          <option key={item.id} value={item.id}>{item.name}</option>
-        ))}
-      </select>
-      {efforts.length > 0 && (
-        <select
-          className="select"
-          value={effort}
-          aria-label="Reasoning effort"
-          onChange={(e) => {
-            setEffort(e.target.value);
-            persist({ effort: e.target.value || null });
-          }}
-        >
-          <option value="">Default effort</option>
-          {efforts.map((level) => <option key={level} value={level}>{EFFORT_LABEL[level] ?? level}</option>)}
-        </select>
-      )}
-    </>
-  );
-
   return (
     <div className={`composer ${mode}`}>
       {(selection || images.length > 0) && (
@@ -220,10 +175,30 @@ export function Composer({ mobile, prefill, onSent }: { mobile?: boolean; prefil
       />
       {blockedReason && <p className="composer-warning">{blockedReason}</p>}
       {picker && (
-        <div className="model-sheet">
-          <div className="model-sheet-grid">{pickers}</div>
-          <p className="muted small">Saved for this project. Each reply is labelled with the model that wrote it.</p>
-        </div>
+        <ModelSheet
+          agent={agent}
+          model={model}
+          effort={effort}
+          text={text}
+          mode={mode}
+          images={images.length}
+          selection={Boolean(selection)}
+          onAgent={(next) => {
+            setAgent(next);
+            setModel('');
+            setEffort('');
+            persist({ agent: next, model: null, effort: null });
+          }}
+          onModel={(next) => {
+            setModel(next);
+            setEffort('');
+            persist({ model: next || null, effort: null });
+          }}
+          onEffort={(next) => {
+            setEffort(next);
+            persist({ effort: next || null });
+          }}
+        />
       )}
       <div className="composer-bar">
         <div className="mode-switch" role="radiogroup" aria-label="Mode">
@@ -245,7 +220,7 @@ export function Composer({ mobile, prefill, onSent }: { mobile?: boolean; prefil
         {(
           <button className={`model-chip-btn${picker ? ' on' : ''}`} onClick={() => setPicker(!picker)} aria-expanded={picker} aria-label="Agent, model and effort">
             <Icon name="tune" size={15} />
-            <span>{agent === 'claude' ? 'Claude' : 'Codex'}, {current?.name ?? (model || runs.find((item) => item.agent === agent && !item.model && item.modelName)?.modelName || 'default model')}{effort ? `, ${EFFORT_LABEL[effort] ?? effort}` : ''}</span>
+            <span>{chipLabel}</span>
           </button>
         )}
         <span className="bar-spacer" />

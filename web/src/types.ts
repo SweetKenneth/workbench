@@ -60,12 +60,79 @@ export interface Run {
   diagnostics: { ok: boolean; errorCount: number } | null;
   startedAt: string;
   finishedAt: string | null;
+  /** Set when Auto picked the agent, model and effort */
+  auto?: AutoPick | null;
+  /** The run this one retried on another model after a limit or refusal */
+  retryOf?: string | null;
 }
+
+export type Family = 'fable' | 'opus' | 'sonnet' | 'haiku';
+export type AutoStyle = 'balanced' | 'save' | 'best';
+
+export interface AutoPick {
+  agent: Agent;
+  model: string;
+  modelName: string;
+  effort: string | null;
+  tier: 'question' | 'small' | 'standard' | 'big' | 'stuck' | 'repair';
+  reason: string;
+  notes: string[];
+  signals: string[];
+  score: number;
+}
+
+export interface FamilyState {
+  family: Family;
+  model: string;
+  name: string;
+  listed: boolean;
+  needsCredits: boolean;
+  unavailable: string | null;
+  limitedUntil: string | null;
+  limitReason: string | null;
+  utilization: number | null;
+}
+
+export interface UsageWindow { utilization: number | null; resetsAt: string | null }
+
+export interface PlanUsage {
+  available: boolean;
+  subscription: string | null;
+  fiveHour: UsageWindow | null;
+  week: UsageWindow | null;
+  weekOpus: UsageWindow | null;
+  weekSonnet: UsageWindow | null;
+  models: Array<UsageWindow & { name: string }>;
+  extraUsage: { enabled: boolean; utilization: number | null } | null;
+  detectedAt: string;
+  error?: string;
+}
+
+export interface AutoSummary {
+  style: AutoStyle;
+  extraCredits: boolean;
+  codexFallback: boolean;
+  claude: { signedIn: boolean; families: FamilyState[] };
+  codex: { signedIn: boolean; model: string | null; name: string | null; efforts: string[]; limitedUntil: string | null };
+  usage: PlanUsage | null;
+}
+
+export interface UpdateInfo {
+  enabled: boolean;
+  current: { commit: string; short: string; subject: string; date: string } | null;
+  latest: { commit: string; short: string; subject: string; date: string; behind: number; changes: Array<{ short: string; subject: string; date: string }> } | null;
+  latestError: string | null;
+  job: { phase: 'requested' | 'downloading' | 'installing' | 'done' | 'failed'; message: string; at: string; startedAt: string | null; from: string | null; to: string | null } | null;
+  log: string[];
+}
+
+export interface SkillInfo { name: string; description: string; files: number; bytes: number; updatedAt: string }
 
 export interface ModelInfo {
   id: string;
   name: string;
   description?: string;
+  resolvedModel?: string;
   efforts: string[];
   defaultEffort?: string;
 }

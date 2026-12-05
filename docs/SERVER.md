@@ -52,12 +52,24 @@ Claude Code and Codex each print a link and a code. Finish both on the iPhone. Y
 
 On the iPhone, with the Tailscale app connected, open the address the script printed (`https://crckbl-czds.<your-tailnet>.ts.net`). In Safari: Share > Add to Home Screen.
 
+## Updates from the app
+
+After this console update, Command Handler updates itself: More > Updates shows what's new on GitHub, and Update now (type `update`) runs the installer on the server. It goes offline while it builds, usually 10 to 20 minutes, and the app reconnects by itself. Projects, chats, sign-ins and settings stay as they are. From the console the same job is `workbench update`, and `workbench update-log` follows it.
+
+How it works: the installer sets up a root job (`/usr/local/sbin/workbench-self-update`, started by `workbench-update.path` when the app drops the file `data/update/request`). The job pulls `/root/wbsrc` and runs this installer, nothing else; the app can't choose what runs. Progress is written to `/var/lib/workbench-update`, which only root can write.
+
+## Instructions and skills
+
+More > Instructions and skills. Paste your Lovable project instructions into a project's rules, and your general rules into "rules for every project". In Lovable, Settings > Skills can download each of your workspace skills as a .zip; add those here and the agent uses them whenever a request matches. Lovable's own built-in skills can't be downloaded. A repository's AGENTS.md (Lovable writes its learned rules there) is read automatically.
+
 ## Everyday
 
 ```bash
 workbench status     # running? memory and CPU use
 workbench logs       # last 100 lines of the service and engine logs
 workbench restart | stop | start
+workbench update     # same as Update now in the app
+workbench update-log # follow an update
 ```
 
 ## Image Studio (free)

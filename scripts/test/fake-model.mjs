@@ -7,8 +7,10 @@
 // POST /__scenario { "calls": [{ "tool": "Write", "input": {...} }, ...], "answer": "text" }
 // sets what the model does on the next run: each request that carries tools gets the next
 // scripted tool call; when the calls are used up it answers with the text.
-// GET /__system returns the system prompts and newest prompt text sent since the scenario was
-// set, so a test can check which instructions the agent was given.
+// GET /__system returns the system prompts, newest prompt text, model ids and tool names sent
+// since the scenario was set, so a test can check which instructions and model the agent used.
+// "fail": { "models": ["opus"], "status": 400, "message": "..." } refuses requests for those
+// models the way a usage limit or a missing model does.
 import http from 'node:http';
 
 const port = Number(process.argv[2] || 4599);
@@ -17,6 +19,9 @@ let cursor = 0;
 const log = [];
 let systems = [];
 let prompts = [];
+let models = [];
+let lastBody = null;
+let tools = [];
 
 const server = http.createServer((req, res) => {
   let data = '';
@@ -28,11 +33,17 @@ const server = http.createServer((req, res) => {
       log.length = 0;
       systems = [];
       prompts = [];
+      models = [];
+      tools = [];
       res.writeHead(200, { 'content-type': 'application/json' }).end('{"ok":true}');
       return;
     }
     if (req.url === '/__system') {
-      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ systems, prompts }));
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ systems, prompts, models, tools }));
+      return;
+    }
+    if (req.url === '/__last') {
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(lastBody));
       return;
     }
     if (req.url === '/__log') {
@@ -42,10 +53,19 @@ const server = http.createServer((req, res) => {
     if (!req.url.startsWith('/v1/messages')) { res.writeHead(404).end(); return; }
     const body = JSON.parse(data || '{}');
     if (body.tools?.length) {
+      models.push(body.model ?? null);
+      lastBody = body;
+      tools.push((body.tools ?? []).map((tool) => ({ name: tool.name, description: String(tool.description ?? '').slice(0, 4000) })));
       systems.push(body.system ?? null);
       // The newest text the owner's side sent (the prompt, not a tool result)
       const texts = (body.messages ?? []).filter((m) => m.role === 'user').flatMap((m) => (typeof m.content === 'string' ? [m.content] : (m.content ?? []).filter((b) => b.type === 'text').map((b) => b.text)));
       prompts.push(texts[texts.length - 1] ?? null);
+    }
+    const refuse = scenario.fail && body.tools?.length && (scenario.fail.models ?? []).some((name) => String(body.model ?? '').includes(name));
+    if (refuse) {
+      const status = scenario.fail.status ?? 400;
+      res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify({ type: 'error', error: { type: status === 404 ? 'not_found_error' : 'invalid_request_error', message: scenario.fail.message ?? 'refused' } }));
+      return;
     }
     const last = body.messages?.[body.messages.length - 1];
     const blocks = Array.isArray(last?.content) ? last.content : [];

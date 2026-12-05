@@ -39,6 +39,20 @@ The full machine-readable description is [openapi.yaml](openapi.yaml). This page
 | PUT | `/api/v1/settings/connections/github` | Save (verified) or clear the GitHub token. Body {token} or {token: null} |
 | PUT | `/api/v1/settings/connections/vercel` | Save (verified) or clear the Vercel token. Body {token, teamId?} or {token: null} |
 | PUT | `/api/v1/settings/connections/cloudflare` | Save (verified against Cloudflare) or clear the Workers AI token. Body {accountId, token} or {token: null} |
+| GET | `/api/v1/agents/auto[?refresh=1]` | Auto settings, what each Claude model can do right now (listed, extra credits, refused, limited, usage) and plan usage |
+| PUT | `/api/v1/settings/auto` | Body {style?: "balanced" \| "save" \| "best", extraCredits?: boolean, codexFallback?: boolean} |
+| POST | `/api/v1/agents/models/recheck` | Forget learned limits and refusals, read models and usage again |
+| PUT | `/api/v1/settings/timezone` | Body {zone}: the owner's IANA time zone, for times in messages |
+| POST | `/api/v1/projects/{id}/auto/preview` | What Auto would pick now. Body {prompt, mode, images?, selection?}. Returns {agent, model, modelName, effort, tier, reason, notes, signals, score} |
+| GET, PUT | `/api/v1/settings/instructions` | Your rules for every project. Body {text} (up to 10,000 characters) |
+| GET, PUT | `/api/v1/projects/{id}/knowledge` | This project's rules ({instructions}), plus which repo rule file and playbook apply |
+| GET, POST | `/api/v1/skills` | List skills; install one. Body {zip: base64} or {markdown}, replace?: boolean. 409 when the name exists and replace isn't set |
+| GET, DELETE | `/api/v1/skills/{name}` | Read a SKILL.md; remove a skill |
+| POST | `/api/v1/projects/{id}/remove/approval` | Approval to remove a project from Command Handler (phrase: "remove", "remove anyway" when unsent or unsaved work would be lost, "delete forever" for a project that only exists here) |
+| POST | `/api/v1/projects/{id}/remove` | Body {approvalId, confirm, keepDatabaseCopies? (default true)}. The GitHub repository is never touched |
+| GET | `/api/v1/system/update[?refresh=1]` | Current version, what's new on GitHub, and update progress with the last log lines (tokens scrubbed) |
+| POST | `/api/v1/system/update/approval` | Approval to update (phrase "update"); refused while an agent is working or an update runs |
+| POST | `/api/v1/system/update` | Body {approvalId, confirm}. Drops the signal file the root update job watches |
 | GET | `/api/v1/projects/:id/images` | Image Studio gallery for the project, plus whether Cloudflare is connected |
 | POST | `/api/v1/projects/:id/images` | Create an image. Body {prompt (1 to 2048 characters), steps? (1 to 8, default 4)} |
 | GET | `/api/v1/projects/:id/images/:image` | The image itself (JPEG) |
@@ -54,7 +68,7 @@ The full machine-readable description is [openapi.yaml](openapi.yaml). This page
 | GET | `/api/v1/projects/{id}` | One project and its active run |
 | PATCH | `/api/v1/projects/{id}` | Per-project settings. Body any of {agent, model, effort, autoRepair} |
 | POST | `/api/v1/projects/{id}/profile` | Read the repository again (framework, package manager, scripts, Supabase) |
-| POST | `/api/v1/projects/{id}/runs` | Start a run. Body {prompt, mode: plan or build, agent?, model?, effort?, images?, selection?} |
+| POST | `/api/v1/projects/{id}/runs` | Start a run. Body {prompt, mode: plan or build, agent?, model?, effort?, images?, selection?}. Model null or "auto": Auto picks the agent, model and effort, and the run carries {auto: {reason, notes, tier}}; a retry on another model carries retryOf |
 | GET | `/api/v1/projects/{id}/runs` | Recent runs and the active one |
 | POST | `/api/v1/projects/{id}/runs/stop` | Stop the running agent |
 | GET | `/api/v1/projects/{id}/messages` | Chat history, chronological. Query limit, offset (from the newest) |

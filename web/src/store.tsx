@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { get, openProjectStream, post, type StreamEvent } from './api';
-import type { AgentModels, ChatMessage, GitStatus, Project, Run, Selection } from './types';
+import { get, openProjectStream, post, put, type StreamEvent } from './api';
+import type { AgentModels, AutoSummary, ChatMessage, GitStatus, Project, Run, Selection, UpdateInfo } from './types';
 
 export interface Toast {
   id: number;
@@ -25,6 +25,13 @@ export interface PreviewState {
 interface WorkspaceValue {
   status: any;
   models: { claude: AgentModels | null; codex: AgentModels | null };
+  /** What each model can do right now, Auto settings and plan usage */
+  auto: AutoSummary | null;
+  refreshAuto: (refresh?: boolean) => Promise<void>;
+  setAuto: (value: AutoSummary) => void;
+  /** Command Handler version and update progress */
+  update: UpdateInfo | null;
+  refreshUpdate: (refresh?: boolean) => Promise<void>;
   projects: Project[];
   project: Project | null;
   projectId: string | null;
@@ -90,6 +97,8 @@ const LAST_PROJECT = 'wb.lastProject';
 export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<any>(null);
   const [models, setModels] = useState<{ claude: AgentModels | null; codex: AgentModels | null }>({ claude: null, codex: null });
+  const [auto, setAuto] = useState<AutoSummary | null>(null);
+  const [update, setUpdate] = useState<UpdateInfo | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectId, setProjectId] = useState<string | null>(() => {
     try {
@@ -139,6 +148,22 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       notify(`Could not read agent models: ${(error as Error).message}`, 'error');
     }
   }, [notify]);
+
+  const refreshAuto = useCallback(async (refresh = false) => {
+    try {
+      setAuto(await (refresh ? post('/api/v1/agents/models/recheck') : get('/api/v1/agents/auto')));
+    } catch {
+      /* the picker falls back to the plain model list */
+    }
+  }, []);
+
+  const refreshUpdate = useCallback(async (refresh = false) => {
+    try {
+      setUpdate(await get(`/api/v1/system/update${refresh ? '?refresh=1' : ''}`));
+    } catch {
+      /* offline while updating; the update screen keeps polling */
+    }
+  }, []);
 
   const refreshProjects = useCallback(async () => {
     try {
@@ -278,7 +303,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           void refreshGit();
           void refreshPreview();
           setRevision((value) => value + 1);
-          if (data.run.status === 'failed') notify(`Run failed: ${data.run.errors?.[0] ?? 'see the chat'}`, 'error');
+          if (data.run.status === 'failed' && !data.run.auto) notify(`Run failed: ${data.run.errors?.[0] ?? 'see the chat'}`, 'error');
+          void refreshAuto();
+          break;
+        case 'run.notice':
+          if (data.text) notify(String(data.text), 'info');
           break;
         case 'diagnostics.started':
           setDiagnostics({ running: true });
@@ -331,9 +360,19 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     void refreshStatus();
     void refreshProjects();
     void refreshModels();
+    void refreshAuto();
+    void refreshUpdate();
+    // Times in messages ("at its limit until 3 PM") use the owner's own time zone
+    try {
+      const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      if (zone && sessionStorage.getItem('wb.zone') !== zone) void put('/api/v1/settings/timezone', { zone }).then(() => sessionStorage.setItem('wb.zone', zone)).catch(() => undefined);
+    } catch {
+      /* private mode */
+    }
     const timer = setInterval(() => void refreshStatus(), 60_000);
-    return () => clearInterval(timer);
-  }, [refreshStatus, refreshProjects, refreshModels]);
+    const slow = setInterval(() => { void refreshAuto(); void refreshUpdate(); }, 10 * 60_000);
+    return () => { clearInterval(timer); clearInterval(slow); };
+  }, [refreshStatus, refreshProjects, refreshModels, refreshAuto, refreshUpdate]);
 
   // Keep the preview URL fresh while it starts
   useEffect(() => {
@@ -354,10 +393,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo<WorkspaceValue>(
     () => ({
-      status, models, projects, project, projectId, messages, hasMoreMessages, run, runs, runStatusText, git, preview, previewErrors, jobs, selection, connected, toasts, diagnostics, revision,
+      status, models, auto, refreshAuto, setAuto, update, refreshUpdate, projects, project, projectId, messages, hasMoreMessages, run, runs, runStatusText, git, preview, previewErrors, jobs, selection, connected, toasts, diagnostics, revision,
       refreshStatus, refreshModels, refreshProjects, selectProject, refreshProject, refreshGit, refreshPreview, loadOlderMessages, setSelection, notify, dismissToast, stopRun, setRun,
     }),
-    [status, models, projects, project, projectId, messages, hasMoreMessages, run, runs, runStatusText, git, preview, previewErrors, jobs, selection, connected, toasts, diagnostics, revision,
+    [status, models, auto, refreshAuto, update, refreshUpdate, projects, project, projectId, messages, hasMoreMessages, run, runs, runStatusText, git, preview, previewErrors, jobs, selection, connected, toasts, diagnostics, revision,
       refreshStatus, refreshModels, refreshProjects, selectProject, refreshProject, refreshGit, refreshPreview, loadOlderMessages, notify, dismissToast, stopRun],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

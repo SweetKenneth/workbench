@@ -3,24 +3,29 @@ import { del, get, patch, post, put } from '../api';
 import { useWorkspace } from '../store';
 import { Dialog, timeAgo } from './ui';
 import { Icon } from '../icons';
+import { AutoSettingsCard } from './Models';
+import { ProjectInstructionsCard, SkillsCard, WorkspaceInstructionsCard } from './Knowledge';
+import { UpdatesCard } from './Updates';
 
-type Tab = 'agents' | 'connections' | 'project' | 'security';
+type Tab = 'agents' | 'knowledge' | 'connections' | 'project' | 'updates' | 'security';
 
 export function SettingsDialog({ onClose, onSignedOut }: { onClose: () => void; onSignedOut: () => void }) {
   const [tab, setTab] = useState<Tab>('agents');
   return (
     <Dialog title="Settings" onClose={onClose} wide>
       <div className="segmented" role="tablist">
-        {(['agents', 'connections', 'project', 'security'] as Tab[]).map((item) => (
+        {(['agents', 'knowledge', 'connections', 'project', 'updates', 'security'] as Tab[]).map((item) => (
           <button key={item} role="tab" aria-selected={tab === item} className={tab === item ? 'on' : ''} onClick={() => setTab(item)}>
-            {{ agents: 'Agents', connections: 'Connections', project: 'This project', security: 'Security' }[item]}
+            {{ agents: 'Agents', knowledge: 'Instructions', connections: 'Connections', project: 'This project', updates: 'Updates', security: 'Security' }[item]}
           </button>
         ))}
       </div>
       <div className="settings-body">
         {tab === 'agents' && <Agents />}
+        {tab === 'knowledge' && <KnowledgeSettings />}
         {tab === 'connections' && <Connections />}
         {tab === 'project' && <ProjectSettings />}
+        {tab === 'updates' && <div className="settings-list"><UpdatesCard /></div>}
         {tab === 'security' && <Security onSignedOut={onSignedOut} />}
       </div>
     </Dialog>
@@ -54,6 +59,7 @@ export function Agents() {
 
   return (
     <div className="settings-list">
+      <AutoSettingsCard />
       <ReplyStyleCard />
       <p className="muted small">Agents sign in on the dev machine with their own official login. Your subscription is used; no API keys are stored here.</p>
       {(['claude', 'codex'] as const).map((agent) => {
@@ -182,11 +188,24 @@ export function Connections() {
   );
 }
 
+/** Instructions and skills: what the agent knows before it reads the code */
+export function KnowledgeSettings() {
+  const { project } = useWorkspace();
+  return (
+    <div className="settings-list">
+      {project && <ProjectInstructionsCard />}
+      <WorkspaceInstructionsCard />
+      <SkillsCard />
+    </div>
+  );
+}
+
 export function ProjectSettings() {
   const { project, projectId, refreshProject, notify } = useWorkspace();
   if (!project) return <p className="muted">Open a project first.</p>;
   return (
     <div className="settings-list">
+      <ProjectInstructionsCard />
       <section className="setting-card">
         <div className="setting-head"><strong>Automatic repair after a build</strong></div>
         <p className="muted small">After each build the type check runs. If it finds errors, the agent can try to fix them on its own, up to this many times.</p>

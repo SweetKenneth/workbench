@@ -78,7 +78,7 @@ function modelLabel(run: Run | undefined, models: Record<Agent, AgentModels | nu
   if (!run) return null;
   if (run.modelName) return run.modelName;
   if (run.model) return models[run.agent]?.models.find((item) => item.id === run.model)?.name ?? run.model;
-  return 'Account default model';
+  return run.auto ? run.auto.modelName : 'Account default model';
 }
 
 function Work({ items, projectId, live }: { items: ChatMessage[]; projectId: string | null; live: boolean }) {
@@ -288,8 +288,10 @@ export function Chat({ mobile, onToggleSidebar, onShowTab, prefill: incoming }: 
                   <div className="ai-head">
                     <Avatar size={26} />
                     <span className="ai-name">{AGENT_NAME[agent] ?? 'Agent'}</span>
-                    {model && <span className="model-chip" title={owningRun?.model ?? undefined}>{model}{effort ? `, ${effort}` : ''}</span>}
+                    {model && <span className="model-chip" title={owningRun?.model ?? undefined}>{model.replace(/^Claude /, '')}{effort ? `, ${effort}` : ''}</span>}
+                    {owningRun?.auto && <span className="auto-chip" title={owningRun.auto.signals.join(', ')}>✨ {owningRun.auto.reason}</span>}
                   </div>
+                  {owningRun?.auto?.notes?.length ? <p className="auto-note">{owningRun.auto.notes.join(' ')}</p> : null}
                   <div className={`ai-bubble${isPlan ? ' plan' : ''}`}>
                     <Work items={turn.work} projectId={project.id} live={live} />
                     {turn.reply ? <Reply text={turn.reply.content} clamp={!isPlan && !live} /> : live ? null : <p className="muted small">The agent finished without a written reply.</p>}

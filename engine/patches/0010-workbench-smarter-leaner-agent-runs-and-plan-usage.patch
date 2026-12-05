@@ -1,0 +1,468 @@
+From e6313cf5c59f90bca20cafb8a17894712bc092f8 Mon Sep 17 00:00:00 2001
+From: Workbench <workbench@localhost>
+Date: Sat, 5 Dec 2026 12:30:44 -0600
+Subject: [PATCH] workbench: smarter, leaner agent runs and plan usage
+
+- Claude Code's own coding system prompt, with the workspace's rules appended.
+- A repository's .claude settings can no longer add permission rules, hooks or
+  MCP servers (managed lockdown); CLAUDE.md and AGENTS.md still load.
+- Project knowledge and gateway context (workspace instructions, stack
+  playbook) are sent when a session starts or the text changes, not with
+  every message.
+- Owner-installed skills load as a local plugin (WORKBENCH_AGENT_PLUGIN_DIR);
+  agents may read the skills folder, never write it.
+- Usage limits and model errors reach the gateway (rate_limit status,
+  assistant error codes, failed results).
+- GET /api/workbench/usage: plan usage windows read without spending usage.
+- An exact model version the account offers runs as itself; ids from older
+  catalogs still move to the current model.
+---
+ app/api/chat/[project_id]/act/route.ts | 12 +++-
+ app/api/workbench/usage/route.ts       | 14 ++++
+ lib/constants/claudeModels.ts          | 25 ++++++-
+ lib/services/cli/claude.ts             | 58 +++++++++++++++-
+ lib/workbench/agent-context.ts         | 44 +++++++++++++
+ lib/workbench/models.ts                | 91 ++++++++++++++++++++++++++
+ lib/workbench/policy.ts                | 18 +++++
+ lib/workbench/version.ts               |  8 ++-
+ scripts/check-models.cjs               | 12 ++++
+ 9 files changed, 275 insertions(+), 7 deletions(-)
+ create mode 100644 app/api/workbench/usage/route.ts
+ create mode 100644 lib/workbench/agent-context.ts
+
+diff --git a/app/api/chat/[project_id]/act/route.ts b/app/api/chat/[project_id]/act/route.ts
+index 5497ae0..5d5cb94 100644
+--- a/app/api/chat/[project_id]/act/route.ts
++++ b/app/api/chat/[project_id]/act/route.ts
+@@ -35,6 +35,7 @@ import {
+   markUserRequestAsProcessing,
+ } from '@/lib/services/user-requests';
+ import { getProjectKnowledge } from '@/lib/services/project-knowledge';
++import { contextForRequest, sanitizeWorkbenchContext } from '@/lib/workbench/agent-context';
+ import { isImportedRepo, normalizeReplyStyle, normalizeRunMode } from '@/lib/workbench/policy';
+ 
+ interface RouteContext {
+@@ -453,8 +454,15 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
+     let agentInstruction = finalInstruction;
+     try {
+       const knowledge = await getProjectKnowledge(project_id);
+-      if (knowledge.combinedPromptContext) {
+-        agentInstruction = `${knowledge.combinedPromptContext}\n\n${finalInstruction}`;
++      // Workbench: the gateway's workspace instructions and stack playbook go with project
++      // knowledge, sent when a session starts or the text changes rather than every message
++      const context = [sanitizeWorkbenchContext((body as Record<string, unknown>).workbenchContext), knowledge.combinedPromptContext]
++        .filter(Boolean)
++        .join('\n\n');
++      const resumeSession = !isInitialPrompt && cliPreference === 'claude' ? project.activeClaudeSessionId || undefined : undefined;
++      const included = contextForRequest(project_id, cliPreference, resumeSession, context);
++      if (included) {
++        agentInstruction = `${included}\n\n${finalInstruction}`;
+       }
+     } catch (error) {
+       console.warn('[API] Failed to load project knowledge (continuing without it):', error);
+diff --git a/app/api/workbench/usage/route.ts b/app/api/workbench/usage/route.ts
+new file mode 100644
+index 0000000..117f0f2
+--- /dev/null
++++ b/app/api/workbench/usage/route.ts
+@@ -0,0 +1,14 @@
++/**
++ * Workbench: GET /api/workbench/usage[?refresh=1]
++ * Plan usage windows for the signed-in Claude account, read without spending usage.
++ */
++import { NextRequest, NextResponse } from 'next/server';
++import { detectUsage } from '@/lib/workbench/models';
++
++export async function GET(request: NextRequest) {
++  const refresh = request.nextUrl.searchParams.get('refresh') === '1';
++  return NextResponse.json(await detectUsage(refresh), { headers: { 'Cache-Control': 'no-store' } });
++}
++
++export const runtime = 'nodejs';
++export const dynamic = 'force-dynamic';
+diff --git a/lib/constants/claudeModels.ts b/lib/constants/claudeModels.ts
+index 06f27f5..1c367f8 100644
+--- a/lib/constants/claudeModels.ts
++++ b/lib/constants/claudeModels.ts
+@@ -164,9 +164,22 @@ const CLAUDE_MODEL_ALIAS_MAP: Record<string, ClaudeModelId> = CLAUDE_MODEL_DEFIN
+ // newer than this catalog. Well-formed ids pass through and the CLI validates them.
+ const CLAUDE_PASSTHROUGH = /^(default|claude-[a-z0-9][a-z0-9.-]{1,60}(\[1m\])?)$/;
+ 
++// Workbench: exact versions the signed-in account offers (from supportedModels). An id the
++// account offers runs as itself, so "Opus 5" never quietly runs Opus 5.5; an id it doesn't
++// offer (one an older catalog stored) still moves to the current model.
++const accountModels = new Set<string>();
++
++export function setAccountClaudeModels(ids: string[]): void {
++  accountModels.clear();
++  for (const id of ids) accountModels.add(id.trim().toLowerCase());
++}
++
+ export function normalizeClaudeModelId(model?: string | null): ClaudeModelId {
+   if (!model) return CLAUDE_DEFAULT_MODEL;
+   const normalized = model.trim().toLowerCase().replace(/[\s_]+/g, '-');
++  if (accountModels.has(normalized) && CLAUDE_PASSTHROUGH.test(normalized) && !CLAUDE_MODEL_DEFINITIONS.some((def) => def.id === normalized)) {
++    return normalized as ClaudeModelId;
++  }
+   const known = CLAUDE_MODEL_ALIAS_MAP[normalized];
+   if (known) return known;
+   if (CLAUDE_PASSTHROUGH.test(normalized)) return normalized as ClaudeModelId;
+@@ -182,6 +195,16 @@ export function getClaudeModelDefinition(id: string): ClaudeModelDefinition | un
+   );
+ }
+ 
++/** "claude-opus-5" -> "Claude Opus 5", "claude-opus-4-8" -> "Claude Opus 4.8" for ids outside the catalog */
++function prettyClaudeName(id: string): string {
++  const match = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?(\[1m\])?$/.exec(id);
++  if (!match) return id;
++  const family = match[1].charAt(0).toUpperCase() + match[1].slice(1);
++  return `Claude ${family} ${match[2]}${match[3] ? `.${match[3]}` : ''}${match[4] ? ' (1M context)' : ''}`;
++}
++
+ export function getClaudeModelDisplayName(id: string): string {
+-  return getClaudeModelDefinition(id)?.name ?? id;
++  // An exact version the account offers is named as itself, not as the newest model of its family
++  if (accountModels.has(id.toLowerCase()) && !CLAUDE_MODEL_DEFINITIONS.some((def) => def.id === id)) return prettyClaudeName(id);
++  return getClaudeModelDefinition(id)?.name ?? prettyClaudeName(id);
+ }
+diff --git a/lib/services/cli/claude.ts b/lib/services/cli/claude.ts
+index 7c43e43..656e911 100644
+--- a/lib/services/cli/claude.ts
++++ b/lib/services/cli/claude.ts
+@@ -14,6 +14,8 @@ import { CLAUDE_DEFAULT_MODEL, normalizeClaudeModelId, getClaudeModelDisplayName
+ import type { ReasoningEffort } from '@/lib/constants/reasoningEffort';
+ import path from 'path';
+ import fs from 'fs/promises';
++import { existsSync, readdirSync } from 'fs';
++import { noteSession } from '@/lib/workbench/agent-context';
+ import { randomUUID } from 'crypto';
+ import {
+   markUserRequestAsRunning,
+@@ -564,6 +566,29 @@ function resolveModelId(model?: string | null): string {
+   return normalizeClaudeModelId(model);
+ }
+ 
++/** Workbench: only the policy here decides tools; repository settings can't add hooks, permissions or MCP servers */
++const AGENT_LOCKDOWN_SETTINGS = {
++  allowManagedPermissionRulesOnly: true,
++  allowManagedHooksOnly: true,
++  disableAllHooks: true,
++  allowedMcpServers: [],
++} as unknown as NonNullable<Options['managedSettings']>;
++
++/** Workbench: skill folders the owner installed (Lovable exports and others), as local plugins */
++function agentPluginDirs(): string[] {
++  const root = process.env.WORKBENCH_AGENT_PLUGIN_DIR?.trim();
++  if (!root) return [];
++  try {
++    const manifest = path.join(root, '.claude-plugin', 'plugin.json');
++    const skills = path.join(root, 'skills');
++    if (!existsSync(manifest) || !existsSync(skills)) return [];
++    const any = readdirSync(skills, { withFileTypes: true }).some((entry) => entry.isDirectory() && existsSync(path.join(skills, entry.name, 'SKILL.md')));
++    return any ? [root] : [];
++  } catch {
++    return [];
++  }
++}
++
+ // Levels the Agent SDK's effort option takes
+ const CLAUDE_EFFORT_LEVELS: EffortLevel[] = ['low', 'medium', 'high', 'xhigh', 'max'];
+ 
+@@ -801,9 +826,14 @@ export async function executeClaude(
+       abortController,
+       env: claudeEnv,
+       ...(configuredEffort ? { effort: configuredEffort, thinking: { type: 'adaptive' } } : {}),
+-      // Workbench: mode and reply style travel with each message (see runInstructionsBlock); a
+-      // resumed session keeps the system prompt it started with.
+-      systemPrompt: baseSystemPrompt,
++      // Workbench: Claude Code's own coding prompt, with the workspace's rules added. Mode and
++      // reply style travel with each message (see runInstructionsBlock); a resumed session
++      // keeps the system prompt it started with.
++      systemPrompt: { type: 'preset', preset: 'claude_code', append: baseSystemPrompt },
++      // Workbench: a repository's own .claude settings can't widen the tool policy, run hooks
++      // or start MCP servers. CLAUDE.md and AGENTS.md still load as instructions.
++      managedSettings: AGENT_LOCKDOWN_SETTINGS,
++      ...(agentPluginDirs().length ? { plugins: agentPluginDirs().map((dir) => ({ type: 'local' as const, path: dir })) } : {}),
+       // Capture SDK stderr so we can surface real errors instead of just exit code
+       stderr: (data: string) => {
+         const line = String(data).trimEnd();
+@@ -1030,10 +1060,32 @@ export async function executeClaude(
+         continue;
+       }
+ 
++      // Workbench: plan limits and model errors reach the gateway, which can pick another model
++      if ((message as { type?: string }).type === 'rate_limit_event') {
++        const info = (message as unknown as { rate_limit_info?: Record<string, unknown> }).rate_limit_info ?? {};
++        streamManager.publish(projectId, {
++          type: 'status',
++          data: { status: 'rate_limit', metadata: { ...info, model: resolvedModel }, ...(requestId ? { requestId } : {}) },
++        });
++        continue;
++      }
++      if (message.type === 'assistant' && (message as { error?: string }).error) {
++        const code = String((message as { error?: string }).error);
++        const blocks = Array.isArray(message.message?.content) ? (message.message.content as Array<{ type?: string; text?: string }>) : [];
++        const text = blocks.filter((block) => block?.type === 'text' && block.text).map((block) => block.text).join(' ').trim();
++        publishStatus('error', `[${code}] ${text || code}`.slice(0, 600));
++      }
++      if (message.type === 'result' && ((message as { is_error?: boolean }).is_error || message.subtype !== 'success')) {
++        const result = message as unknown as { result?: string; errors?: string[]; subtype?: string };
++        const text = (result.result || (result.errors ?? []).join(' ') || result.subtype || 'error').trim();
++        if (!/stopped by user|interrupted/i.test(text)) publishStatus('error', `[result:${result.subtype ?? 'error'}] ${text}`.slice(0, 600));
++      }
++
+       // Handle by message type
+       if (message.type === 'system' && message.subtype === 'init') {
+         // Initialize session
+         currentSessionId = message.session_id;
++        noteSession(projectId, 'claude', currentSessionId);
+         console.log(`[ClaudeService] Session initialized: ${currentSessionId}`);
+ 
+         // Save session ID to project
+diff --git a/lib/workbench/agent-context.ts b/lib/workbench/agent-context.ts
+new file mode 100644
+index 0000000..9bd4f8a
+--- /dev/null
++++ b/lib/workbench/agent-context.ts
+@@ -0,0 +1,44 @@
++/**
++ * Workbench: the hidden context a request carries (the workspace's instructions and stack
++ * playbook from the gateway, plus project knowledge and repository rule files).
++ *
++ * A resumed session already holds what it was sent, so the context goes out when a session
++ * starts, when it changes, and every few requests after that (a long session may have compacted
++ * it away) instead of with every message. That keeps plan usage down without the agent ever
++ * working without it.
++ */
++
++import crypto from 'crypto';
++
++const REPEAT_EVERY = 8;
++export const MAX_WORKBENCH_CONTEXT = 40_000;
++
++const sent = new Map<string, { session: string; hash: string; skipped: number }>();
++
++export function contextForRequest(projectId: string, agent: string, sessionId: string | undefined, context: string): string {
++  const text = context.trim();
++  if (!text) return '';
++  const key = `${projectId}:${agent}`;
++  const hash = crypto.createHash('sha256').update(text).digest('hex');
++  const previous = sent.get(key);
++  const session = sessionId ?? '';
++  if (!sessionId || !previous || previous.session !== session || previous.hash !== hash || previous.skipped + 1 >= REPEAT_EVERY) {
++    sent.set(key, { session, hash, skipped: 0 });
++    return text;
++  }
++  previous.skipped += 1;
++  return '';
++}
++
++/** A new session got its id: the context it was started with now belongs to that id */
++export function noteSession(projectId: string, agent: string, sessionId: string | undefined): void {
++  if (!sessionId) return;
++  const entry = sent.get(`${projectId}:${agent}`);
++  if (entry && entry.session === '') entry.session = sessionId;
++}
++
++/** Gateway-supplied context: plain text, size-capped, no control characters */
++export function sanitizeWorkbenchContext(value: unknown): string {
++  if (typeof value !== 'string') return '';
++  return value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '').slice(0, MAX_WORKBENCH_CONTEXT).trim();
++}
+diff --git a/lib/workbench/models.ts b/lib/workbench/models.ts
+index ec47d68..9b51ee9 100644
+--- a/lib/workbench/models.ts
++++ b/lib/workbench/models.ts
+@@ -10,6 +10,7 @@ import { spawn } from 'child_process';
+ import os from 'os';
+ import { query } from '@anthropic-ai/claude-agent-sdk';
+ import { scrubAgentEnv } from './policy';
++import { setAccountClaudeModels } from '@/lib/constants/claudeModels';
+ 
+ export interface DetectedModel {
+   id: string;
+@@ -47,6 +48,7 @@ async function detectClaude(): Promise<AgentModels> {
+     const timeout = new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Claude Code did not start within 45s')), 45_000));
+     const models = await Promise.race([session.supportedModels(), timeout]);
+     const account = await Promise.race([session.accountInfo().catch(() => null), timeout]).catch(() => null);
++    setAccountClaudeModels(models.map((model) => model.value));
+     return {
+       agent: 'claude',
+       source: 'Claude Agent SDK supportedModels()',
+@@ -118,3 +120,92 @@ export async function detectModels(refresh = false): Promise<{ claude: AgentMode
+   const [claude, codex] = await Promise.all([read('claude'), read('codex')]);
+   return { claude, codex };
+ }
++
++/* -------------------------------------------------------------------- plan usage */
++
++export interface UsageWindow {
++  /** Percentage used, 0 to 100, or null when unknown */
++  utilization: number | null;
++  resetsAt: string | null;
++}
++
++export interface PlanUsage {
++  agent: 'claude';
++  detectedAt: string;
++  /** False for API-key sign-ins and providers without plan limits */
++  available: boolean;
++  subscription: string | null;
++  fiveHour: UsageWindow | null;
++  week: UsageWindow | null;
++  weekOpus: UsageWindow | null;
++  weekSonnet: UsageWindow | null;
++  /** Per-model weekly windows the server names, for example Fable */
++  models: Array<UsageWindow & { name: string }>;
++  extraUsage: { enabled: boolean; utilization: number | null } | null;
++  error?: string;
++}
++
++const USAGE_CACHE_MS = 90_000;
++let usageCache: { at: number; value: PlanUsage } | null = null;
++
++const toWindow = (raw: unknown): UsageWindow | null => {
++  if (!raw || typeof raw !== 'object') return null;
++  const value = raw as { utilization?: unknown; resets_at?: unknown };
++  const utilization = typeof value.utilization === 'number' && Number.isFinite(value.utilization) ? Math.max(0, Math.min(100, value.utilization)) : null;
++  return { utilization, resetsAt: typeof value.resets_at === 'string' ? value.resets_at : null };
++};
++
++/**
++ * Plan usage windows (5-hour, weekly, per-model) from the signed-in Claude account. Read from a
++ * session that never receives a prompt, so reading it costs no usage. The SDK marks this call
++ * experimental, so every field is optional here and a missing call is reported, not thrown.
++ */
++async function detectClaudeUsage(): Promise<PlanUsage> {
++  const detectedAt = new Date().toISOString();
++  const empty: PlanUsage = { agent: 'claude', detectedAt, available: false, subscription: null, fiveHour: null, week: null, weekOpus: null, weekSonnet: null, models: [], extraUsage: null };
++  const abortController = new AbortController();
++  async function* idle() {
++    await new Promise<void>((resolve) => abortController.signal.addEventListener('abort', () => resolve()));
++  }
++  try {
++    const session = query({
++      prompt: idle() as AsyncIterable<never>,
++      options: { cwd: os.tmpdir(), env: scrubAgentEnv(process.env), abortController, permissionMode: 'plan' },
++    });
++    const read = (session as unknown as { usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET?: (o: { skipBehaviors: boolean }) => Promise<unknown> })
++      .usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET;
++    if (typeof read !== 'function') return { ...empty, error: 'This Claude Code version does not report plan usage' };
++    const timeout = new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Claude Code did not answer within 45s')), 45_000));
++    const raw = (await Promise.race([read.call(session, { skipBehaviors: true }), timeout])) as Record<string, unknown>;
++    const limits = (raw?.rate_limits ?? null) as Record<string, unknown> | null;
++    const extra = limits?.extra_usage as { is_enabled?: unknown; utilization?: unknown } | undefined;
++    return {
++      agent: 'claude',
++      detectedAt,
++      available: raw?.rate_limits_available === true && Boolean(limits),
++      subscription: typeof raw?.subscription_type === 'string' ? raw.subscription_type : null,
++      fiveHour: toWindow(limits?.five_hour),
++      week: toWindow(limits?.seven_day),
++      weekOpus: toWindow(limits?.seven_day_opus),
++      weekSonnet: toWindow(limits?.seven_day_sonnet),
++      models: Array.isArray(limits?.model_scoped)
++        ? (limits!.model_scoped as Array<{ display_name?: unknown }>).flatMap((row) => {
++            const window = toWindow(row);
++            return window && typeof row.display_name === 'string' ? [{ ...window, name: row.display_name.slice(0, 40) }] : [];
++          })
++        : [],
++      extraUsage: extra ? { enabled: extra.is_enabled === true, utilization: typeof extra.utilization === 'number' ? extra.utilization : null } : null,
++    };
++  } catch (error) {
++    return { ...empty, error: error instanceof Error ? error.message : String(error) };
++  } finally {
++    abortController.abort();
++  }
++}
++
++export async function detectUsage(refresh = false): Promise<PlanUsage> {
++  if (!refresh && usageCache && Date.now() - usageCache.at < USAGE_CACHE_MS) return usageCache.value;
++  const value = await detectClaudeUsage();
++  if (!value.error) usageCache = { at: Date.now(), value };
++  return value;
++}
+diff --git a/lib/workbench/policy.ts b/lib/workbench/policy.ts
+index 76791d3..8a8e13a 100644
+--- a/lib/workbench/policy.ts
++++ b/lib/workbench/policy.ts
+@@ -205,6 +205,22 @@ const ALLOW: PolicyDecision = { allow: true };
+ const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
+ const READ_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS']);
+ 
++/** Workbench: the owner's installed skills (a local plugin folder), readable but never writable by agents */
++function insideSkills(candidate: string): boolean {
++  const root = process.env.WORKBENCH_AGENT_PLUGIN_DIR?.trim();
++  if (!root || !path.isAbsolute(candidate)) return false;
++  const skills = path.resolve(root, 'skills');
++  const resolved = path.resolve(candidate);
++  if (!(resolved === skills || resolved.startsWith(skills + path.sep))) return false;
++  try {
++    // A link inside a skill must not lead out of it
++    const real = fs.realpathSync(resolved);
++    return real === fs.realpathSync(skills) || real.startsWith(fs.realpathSync(skills) + path.sep);
++  } catch {
++    return false;
++  }
++}
++
+ function insideProject(candidate: string, projectDir: string): boolean {
+   const root = path.resolve(projectDir);
+   const resolved = path.resolve(root, candidate);
+@@ -298,6 +314,8 @@ export function evaluateToolUse(
+   }
+   for (const candidate of pathsFromInput(input)) {
+     if (!insideProject(candidate, projectDir)) {
++      // Installed skills may point at their own reference files: reading those is allowed, nothing else
++      if (READ_TOOLS.has(toolName) && insideSkills(candidate)) continue;
+       return DENY(`Access outside the project folder is not allowed: ${candidate}`);
+     }
+     const relative = path.relative(path.resolve(projectDir), path.resolve(projectDir, candidate));
+diff --git a/lib/workbench/version.ts b/lib/workbench/version.ts
+index 986fa50..6f0d7a1 100644
+--- a/lib/workbench/version.ts
++++ b/lib/workbench/version.ts
+@@ -1,5 +1,5 @@
+ /** Workbench patch level. The gateway requires this exact value. */
+-export const WORKBENCH_PATCH_LEVEL = 'workbench-3';
++export const WORKBENCH_PATCH_LEVEL = 'workbench-4';
+ 
+ export const WORKBENCH_SAFEGUARDS = [
+   'run-modes:plan-readonly,build',
+@@ -12,4 +12,10 @@ export const WORKBENCH_SAFEGUARDS = [
+   'models:detected',
+   'run-instructions:per-message',
+   'machine-tools:listed',
++  'repo-settings:locked',
++  'system-prompt:claude-code-preset',
++  'context:per-session',
++  'skills:local-plugin',
++  'usage:plan-windows',
++  'models:exact-ids',
+ ] as const;
+diff --git a/scripts/check-models.cjs b/scripts/check-models.cjs
+index e4328ca..e63ef66 100644
+--- a/scripts/check-models.cjs
++++ b/scripts/check-models.cjs
+@@ -51,6 +51,18 @@ async function main() {
+     assert.equal(cli.normalizeModelId(name, stored), expected, name + ' ' + stored);
+   }
+ 
++  // An exact version the signed-in account offers runs as itself (Opus 5 is not quietly Opus 5.5);
++  // a version it doesn't offer still moves to the current model.
++  const claudeModels = load('lib/constants/claudeModels');
++  claudeModels.setAccountClaudeModels(['default', 'opus', 'claude-opus-5']);
++  assert.equal(cli.normalizeModelId('claude', 'claude-opus-5'), 'claude-opus-5');
++  assert.equal(cli.getModelDisplayName('claude', 'claude-opus-5'), 'Claude Opus 5');
++  assert.equal(cli.normalizeModelId('claude', 'claude-opus-4-7'), 'claude-opus-5-5');
++  assert.equal(cli.normalizeModelId('claude', 'opus'), 'claude-opus-5-5');
++  claudeModels.setAccountClaudeModels([]);
++  assert.equal(cli.normalizeModelId('claude', 'claude-opus-5'), 'claude-opus-5-5');
++  console.log('PASS offered versions run as themselves, stored older ids still upgrade');
++
+   // Projects and settings saved with a removed agent run on Claude Code with its default model.
+   for (const removed of ['cursor', 'qwen', 'glm', 'minimax']) {
+     assert.equal(cliOptions.sanitizeActiveCli(removed), 'claude', removed);
+-- 
+2.43.0
+

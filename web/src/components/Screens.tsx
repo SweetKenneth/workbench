@@ -6,7 +6,8 @@ import { Icon, type IconName } from '../icons';
 import { Mascot, moodFor } from './Brand';
 import { Checks } from './Checks';
 import { ProjectList, ProjectThumb } from './Sidebar';
-import { Agents, Connections, ProjectSettings, Security } from './SettingsDialog';
+import { Agents, Connections, KnowledgeSettings, ProjectSettings, Security } from './SettingsDialog';
+import { UpdatesCard } from './Updates';
 import type { MobileScreen } from './Shell';
 
 export function ScreenHeader({ title, onBack, right }: { title: string; onBack?: () => void; right?: ReactNode }) {
@@ -74,20 +75,23 @@ const SHIP: MenuItem[] = [
 ];
 
 export function MoreScreen({ go }: { go: (screen: MobileScreen) => void }) {
-  const { project, git, previewErrors, status } = useWorkspace();
+  const { project, git, previewErrors, status, update } = useWorkspace();
   const agents = status?.agents ?? {};
   const connections = status?.connections ?? {};
   const signedIn = (['claude', 'codex'] as const).filter((agent) => agents[agent]?.signedIn).map((agent) => (agent === 'claude' ? 'Claude' : 'Codex'));
   const setup: MenuItem[] = [
-    { id: 'agents', label: 'Agents and models', hint: signedIn.length ? `${signedIn.join(' and ')} signed in` : 'No agent signed in yet', icon: 'sparkle', tint: 'violet' },
+    { id: 'agents', label: 'Agents and models', hint: signedIn.length ? `${signedIn.join(' and ')} signed in, Auto picks models` : 'No agent signed in yet', icon: 'sparkle', tint: 'violet' },
+    { id: 'knowledge', label: 'Instructions and skills', hint: 'Rules the agent follows, skills from Lovable', icon: 'book', tint: 'magenta' },
     { id: 'connections', label: 'Connections', hint: `GitHub ${connections.github?.set ? '✓' : '✕'}, Vercel ${connections.vercel?.set ? '✓' : '✕'}, Cloudflare ${connections.cloudflare?.set ? '✓' : '✕'}`, icon: 'github', tint: 'azure' },
     { id: 'projectsettings', label: 'This project', hint: 'Auto repair and detected setup', icon: 'tune', tint: 'cyan', needsProject: true },
+    { id: 'updates', label: 'Updates', hint: update?.latest?.behind ? `${update.latest.behind} new ${update.latest.behind === 1 ? 'change' : 'changes'} ready` : 'Command Handler is up to date', icon: 'download', tint: 'cyan' },
     { id: 'security', label: 'Security', hint: 'Devices, sign out, audit log', icon: 'lock', tint: 'slate' },
   ];
   const badge = (id: MobileScreen) => {
     if (id === 'changes' && git && git.ahead + git.uncommitted.length > 0) return { value: git.ahead + git.uncommitted.length, bad: false };
     if (id === 'logs' && previewErrors.length) return { value: previewErrors.length, bad: true };
     if (id === 'agents' && signedIn.length === 0) return { value: '!', bad: true };
+    if (id === 'updates' && update?.latest?.behind) return { value: update.latest.behind, bad: false };
     return null;
   };
   const menu = (title: string, items: MenuItem[]) => (
@@ -133,7 +137,7 @@ export function MoreScreen({ go }: { go: (screen: MobileScreen) => void }) {
   );
 }
 
-const SETUP_TITLES: Record<string, string> = { agents: 'Agents and models', connections: 'Connections', projectsettings: 'This project', security: 'Security' };
+const SETUP_TITLES: Record<string, string> = { agents: 'Agents and models', knowledge: 'Instructions and skills', connections: 'Connections', projectsettings: 'This project', updates: 'Updates', security: 'Security' };
 
 export function SetupScreen({ id, onBack, onSignedOut }: { id: MobileScreen; onBack: () => void; onSignedOut: () => void }) {
   return (
@@ -142,7 +146,9 @@ export function SetupScreen({ id, onBack, onSignedOut }: { id: MobileScreen; onB
       <div className="screen-scroll">
         <div className="setup-body">
           {id === 'agents' && <Agents />}
+          {id === 'knowledge' && <KnowledgeSettings />}
           {id === 'connections' && <Connections />}
+          {id === 'updates' && <div className="settings-list"><UpdatesCard /></div>}
           {id === 'projectsettings' && <ProjectSettings />}
           {id === 'security' && <Security onSignedOut={onSignedOut} />}
         </div>

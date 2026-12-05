@@ -9,6 +9,7 @@ import { Home } from './Home';
 import { BuildScreen, isSetupScreen, MoreScreen, ProjectsScreen, ScreenHeader, SetupScreen } from './Screens';
 import { ImportDialog } from './ImportDialog';
 import { SettingsDialog } from './SettingsDialog';
+import { UpdateOverlay } from './Updates';
 
 
 export function Shell({ onSignedOut }: { onSignedOut: () => void }) {
@@ -23,6 +24,7 @@ export function Shell({ onSignedOut }: { onSignedOut: () => void }) {
       {importing && <ImportDialog onClose={() => setImporting(false)} />}
       {settings && <SettingsDialog onClose={() => setSettings(false)} onSignedOut={onSignedOut} />}
       <Toasts />
+      <UpdateOverlay />
     </>
   );
 }
@@ -35,7 +37,7 @@ function DesktopShell({ openImport, openSettings }: { openImport: () => void; op
   useEffect(() => {
     const onNavigate = (event: Event) => {
       const screen = (event as CustomEvent<string>).detail;
-      if (['agents', 'connections', 'projectsettings', 'security'].includes(screen)) openSettings();
+      if (['agents', 'knowledge', 'connections', 'projectsettings', 'updates', 'security'].includes(screen)) openSettings();
       else if (screen !== 'chat' && screen !== 'home') setTab(screen as OutputTab);
     };
     window.addEventListener('wb:navigate', onNavigate);
@@ -88,7 +90,7 @@ function DesktopShell({ openImport, openSettings }: { openImport: () => void; op
 }
 
 export type MobileTab = 'home' | 'projects' | 'chat' | 'build' | 'more';
-export type MobileScreen = MobileTab | 'code' | 'changes' | 'checks' | 'logs' | 'preview' | 'history' | 'ship' | 'database' | 'studio' | 'agents' | 'connections' | 'projectsettings' | 'security';
+export type MobileScreen = MobileTab | 'code' | 'changes' | 'checks' | 'logs' | 'preview' | 'history' | 'ship' | 'database' | 'studio' | 'agents' | 'knowledge' | 'connections' | 'projectsettings' | 'updates' | 'security';
 const TABS: Array<{ id: MobileTab; label: string; icon: Parameters<typeof Icon>[0]['name'] }> = [
   { id: 'home', label: 'Home', icon: 'home' },
   { id: 'projects', label: 'Projects', icon: 'project' },

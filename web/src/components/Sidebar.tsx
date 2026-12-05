@@ -2,7 +2,9 @@ import { useMemo, useState } from 'react';
 import { useWorkspace } from '../store';
 import { Icon } from '../icons';
 import { Wordmark } from './Brand';
-import { timeAgo } from './ui';
+import { Dialog, timeAgo, useApproval } from './ui';
+import { post } from '../api';
+import type { Project } from '../types';
 import { FileTree } from './FileTree';
 import { History } from './History';
 
@@ -29,8 +31,35 @@ export function ProjectThumb({ name, size = 40 }: { name: string; size?: number 
 }
 
 export function ProjectList({ onOpened, compact }: { onOpened?: () => void; compact?: boolean }) {
-  const { projects, projectId, selectProject } = useWorkspace();
+  const { projects, projectId, selectProject, refreshProjects, notify } = useWorkspace();
   const [query, setQuery] = useState('');
+  const [menuFor, setMenuFor] = useState<Project | null>(null);
+  const { ask, element } = useApproval();
+  // The same repository imported more than once: say so, so the extra copies can be removed
+  const copies = useMemo(() => {
+    const count = new Map<string, number>();
+    for (const project of projects) if (project.repo) count.set(project.repo.fullName, (count.get(project.repo.fullName) ?? 0) + 1);
+    return count;
+  }, [projects]);
+  const remove = async (project: Project) => {
+    setMenuFor(null);
+    try {
+      await ask({
+        title: `Remove ${project.name}`,
+        approvalPath: `/api/v1/projects/${project.id}/remove/approval`,
+        actionLabel: 'Remove',
+        danger: true,
+        run: async (approvalId, confirm) => {
+          const result = await post(`/api/v1/projects/${project.id}/remove`, { approvalId, confirm });
+          if (project.id === projectId) selectProject(projects.find((item) => item.id !== project.id)?.id ?? null);
+          await refreshProjects();
+          notify(`Removed ${project.name}.${project.repo ? ' Your GitHub repository is untouched.' : ''}${result.databaseCopiesKeptAt ? ' Saved database copies were kept on the server.' : ''}`, 'success');
+        },
+      });
+    } catch (error) {
+      notify((error as Error).message, 'error');
+    }
+  };
   const sorted = useMemo(() => {
     const q = query.trim().toLowerCase();
     return projects
@@ -47,7 +76,7 @@ export function ProjectList({ onOpened, compact }: { onOpened?: () => void; comp
       )}
       <ul>
         {sorted.map((project) => (
-          <li key={project.id}>
+          <li key={project.id} className="project-item">
             <button
               className={`project-row${project.id === projectId ? ' on' : ''}`}
               onClick={() => {
@@ -62,13 +91,27 @@ export function ProjectList({ onOpened, compact }: { onOpened?: () => void; comp
                   {project.repo ? project.repo.fullName : 'Local project'}
                   {!compact && project.lastActiveAt ? `, ${timeAgo(project.lastActiveAt)}` : ''}
                 </span>
+                {project.repo && (copies.get(project.repo.fullName) ?? 0) > 1 && <span className="copies-chip">{copies.get(project.repo.fullName)} copies of this repo</span>}
               </span>
               {project.id === projectId && !compact && <span className="status-chip ok">Open</span>}
             </button>
+            <button className="row-more" aria-label={`Options for ${project.name}`} onClick={() => setMenuFor(project)}><Icon name="more" size={18} /></button>
           </li>
         ))}
       </ul>
       {projects.length === 0 && <p className="muted small pad">No projects yet. Import one of your GitHub repositories to start.</p>}
+      {menuFor && (
+        <Dialog title={menuFor.name} onClose={() => setMenuFor(null)}>
+          <div className="action-list">
+            {menuFor.repo && (
+              <a className="btn wide" href={menuFor.repo.htmlUrl ?? `https://github.com/${menuFor.repo.fullName}`} target="_blank" rel="noreferrer"><Icon name="github" size={16} /> Open on GitHub</a>
+            )}
+            <button className="btn wide danger" onClick={() => void remove(menuFor)}><Icon name="trash" size={16} /> Remove from Command Handler</button>
+            <p className="muted small">Removing deletes this project's copy here, its chats and images. {menuFor.repo ? 'The GitHub repository is never touched, so you can import it again any time.' : 'This project only exists here.'}</p>
+          </div>
+        </Dialog>
+      )}
+      {element}
     </div>
   );
 }

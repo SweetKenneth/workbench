@@ -2,7 +2,7 @@
 
 CommandHandler.com. Internally the code and server still use the name "workbench" (repository, service, folders).
 
-A private, single-owner coding workspace for your existing GitHub projects. Open it on your iPhone or a laptop, pick a repository, choose Claude Code or Codex, plan a change, build it on a working branch, watch the preview update, review the diff, then push and deploy a preview through GitHub and Vercel.
+A private, single-owner coding workspace for your existing GitHub projects. Open it on your iPhone or a laptop, pick a repository, plan a change, build it, watch the preview update, review the diff, then send it to GitHub (alongside Lovable) and deploy a preview through Vercel. Auto picks the Claude model and effort for each request and keeps an eye on your plan limits; your rules, the repo's AGENTS.md and skills exported from Lovable shape what the agent does. It updates itself from Settings.
 
 It runs on a machine you own and uses the Claude and ChatGPT subscriptions you already pay for, through each vendor's official command-line agent. There are no builder credits and no API billing.
 

@@ -9,6 +9,8 @@ set -a
 # shellcheck disable=SC1091
 [ -f "$ROOT/workbench.env" ] && source "$ROOT/workbench.env"
 set +a
+# Skills installed from the app (Settings > Skills), loaded into agent runs as a local plugin
+export WORKBENCH_AGENT_PLUGIN_DIR="${WORKBENCH_AGENT_PLUGIN_DIR:-$ROOT/data/agent-plugin}"
 
 ENGINE_PORT="$(node -e 'console.log(new URL(process.env.WORKBENCH_ENGINE_URL || "http://127.0.0.1:3000").port || 3000)')"
 

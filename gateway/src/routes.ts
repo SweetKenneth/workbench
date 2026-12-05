@@ -14,8 +14,8 @@ import { subscribe } from './events.js';
 import { getJob, isJobRunning, listJobs, startJob } from './jobs.js';
 import { assertNoMerge, branchStatus, diffAgainst, fetchBase, filesWithConflictMarks, git, gitOk, isProtectedBranch, mergeBase, mergeInProgress, predictConflicts, pushHeadToBase, pushWorkingBranch, currentBranch, saveLooseChanges, startMergeForAgent } from './git.js';
 import { githubToken, githubUser, isBranchProtected, listRepos, openPullRequest } from './github.js';
-import { assertProjectId, getProject, importRepository, listProjects, projectDir, readMeta, refreshProfile, startWorkingBranch, writeMeta } from './projects.js';
-import { activeRun, EFFORTS, listRuns, replyStyle, startRun, stopRun, type Agent, type RunMode } from './runs.js';
+import { assertProjectId, getProject, importRepository, listProjects, projectDir, readMeta, refreshProfile, removeProject, startWorkingBranch, writeMeta } from './projects.js';
+import { activeRun, anyActiveRun, EFFORTS, listRuns, replyStyle, startRun, stopRun, type Agent, type RunMode } from './runs.js';
 import { closePreviewProxy, ensurePreviewProxy, previewOrigin, previewProxyPort } from './preview-proxy.js';
 import { createVercelProject, deployFromGit, getDeployment, getVercelProject, githubRepoId, listDeployments, listVercelProjects, vercelToken } from './vercel.js';
 import { databaseInfo, deleteSource, downloadSource, kitSourceDir, planStep, runStep, setTarget, uploadSource, verifyRows } from './database.js';
@@ -23,12 +23,18 @@ import { useKitBackup } from './kit.js';
 import { installKitInRepo, kitPrompts, WIRE_UP_PROMPT } from './kit-install.js';
 import { governanceInfo } from './governance.js';
 import { deleteSecret, secretInfo, setSecret } from './secrets.js';
-import { HttpError, readJson, readJsonFile, sendJson, str, writeJsonFile } from './util.js';
+import { HttpError, readJson, sendJson, str } from './util.js';
+import { readSetting, writeSetting } from './settings.js';
+import { requestUpdate, updateRunning, updateStatus } from './updates.js';
+import { MAX_INSTRUCTIONS, playbookFor, saveWorkspaceInstructions, workspaceInstructions } from './knowledge.js';
+import { installSkillFromMarkdown, installSkillFromZip, listSkills, readSkill, removeSkill } from './skills.js';
+import { AUTO_STYLES, FAMILIES, pickModel, type AutoStyle } from './auto.js';
+import { autoContext, clearModelHealth, readModels, readUsage, type PlanUsage } from './modelstate.js';
 import { followEngineEvents } from './engine.js';
 import { captureInfo, copySecrets, copyStorage, endCapture, planSecretsCopy, planStorageCopy, readEverything, setFunctionUrl, startCapture, verifyStorage } from './capture.js';
 import { deployableFunctions, deployFunctions, planDeploy } from './functions-deploy.js';
-import path from 'node:path';
 import fs from 'node:fs';
+import path from 'node:path';
 import { cloudflareStatus, connectCloudflare, deleteImage, generateImage, imageFile, listImages, saveImageToProject } from './images.js';
 
 type Ctx = { req: IncomingMessage; res: ServerResponse; params: Record<string, string>; query: URLSearchParams; principal: Principal };
@@ -70,7 +76,78 @@ route('GET', '/api/v1/system/status', async () => {
   };
 });
 
-route('GET', '/api/v1/agents/models', ({ query }) => engine('/api/workbench/models', { query: { refresh: query.get('refresh') === '1' ? '1' : undefined }, timeoutMs: 120_000 }));
+/* ---------------------------------------------------------------- updates */
+
+route('GET', '/api/v1/system/update', ({ query }) => updateStatus(query.get('refresh') === '1'));
+route('POST', '/api/v1/system/update/approval', async () => {
+  const status = await updateStatus(true);
+  if (!status.enabled) throw new HttpError(409, 'Updates from the app are not set up on this server yet. Run the installer once from the console (docs/SERVER.md).', 'updates_off');
+  if (updateRunning(status)) throw new HttpError(409, 'An update is already running.', 'busy');
+  const busy = anyActiveRun();
+  if (busy) throw new HttpError(409, 'An agent is still working. Updating restarts Command Handler, so wait for it to finish or stop it first.', 'busy');
+  const behind = status.latest?.behind ?? 0;
+  return requestApproval('system.update', 'system', { to: status.latest?.short ?? 'latest' }, [
+    behind ? `Install ${behind} ${behind === 1 ? 'change' : 'changes'} from GitHub (newest: ${status.latest?.subject}).` : 'Reinstall the current version from GitHub.',
+    'Command Handler goes offline while it builds, about 10 to 20 minutes, then comes back by itself.',
+    'Your projects, chats, sign-ins and settings stay as they are.',
+  ], 'update');
+});
+route('POST', '/api/v1/system/update', async ({ req }) => {
+  const body = await readJson(req);
+  const status = await updateStatus();
+  consumeApproval(body.approvalId, body.confirm, 'system.update', 'system', { to: status.latest?.short ?? 'latest' });
+  if (anyActiveRun()) throw new HttpError(409, 'An agent started working. Try again when it finishes.', 'busy');
+  requestUpdate();
+  audit({ action: 'system.update', outcome: 'started', detail: { from: status.current?.short ?? null, to: status.latest?.short ?? null } });
+  return updateStatus();
+});
+
+route('GET', '/api/v1/agents/models', ({ query }) => readModels(query.get('refresh') === '1'));
+
+/* Auto model choice: what each model can do right now, the owner's Auto settings, plan usage */
+function autoSummary(context: Awaited<ReturnType<typeof autoContext>>, usage: PlanUsage | null) {
+  return {
+    style: context.style,
+    extraCredits: context.allowExtraCredits,
+    codexFallback: context.codexFallback,
+    claude: { signedIn: context.claude.signedIn, families: FAMILIES.map((family) => context.claude.families[family]) },
+    codex: context.codex,
+    usage,
+  };
+}
+route('GET', '/api/v1/agents/auto', async ({ query }) => {
+  const refresh = query.get('refresh') === '1';
+  const context = await autoContext('claude', { refresh });
+  return autoSummary(context, await readUsage(refresh, refresh));
+});
+route('PUT', '/api/v1/settings/auto', async ({ req }) => {
+  const body = await readJson(req);
+  if (body.style !== undefined) {
+    if (!AUTO_STYLES.includes(body.style as AutoStyle)) throw new HttpError(400, 'style must be balanced, save or best', 'invalid');
+    writeSetting('auto.style', body.style === 'balanced' ? null : String(body.style));
+  }
+  if (body.extraCredits !== undefined) writeSetting('auto.extraCredits', body.extraCredits === true ? '1' : null);
+  if (body.codexFallback !== undefined) writeSetting('auto.codexFallback', body.codexFallback === false ? '0' : null);
+  audit({ action: 'settings.auto', outcome: 'ok', detail: { style: body.style, extraCredits: body.extraCredits, codexFallback: body.codexFallback } });
+  const context = await autoContext('claude');
+  return autoSummary(context, await readUsage());
+});
+route('POST', '/api/v1/agents/models/recheck', async () => {
+  clearModelHealth();
+  const context = await autoContext('claude', { refresh: true });
+  return autoSummary(context, await readUsage(true, true));
+});
+route('PUT', '/api/v1/settings/timezone', async ({ req }) => {
+  const body = await readJson(req);
+  const zone = str(body.zone, 'zone', { max: 64, pattern: /^[A-Za-z0-9_+\-/]+$/ });
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: zone });
+  } catch {
+    throw new HttpError(400, 'Unknown time zone', 'invalid');
+  }
+  writeSetting('owner.timezone', zone);
+  return { zone };
+});
 route('GET', '/api/v1/agents/auth', () => engine('/api/settings/agent-auth'));
 
 const AGENTS = new Set(['claude', 'codex']);
@@ -93,16 +170,6 @@ route('DELETE', '/api/v1/agents/:agent/sign-in', (ctx) => engine(`/api/settings/
 
 /* ---------------------------------------------------------------- settings */
 
-const settingsFile = () => path.join(config.dataDir, 'settings.json');
-function readSetting(key: string): string | null {
-  return readJsonFile<Record<string, string>>(settingsFile(), {})[key] ?? null;
-}
-function writeSetting(key: string, value: string | null) {
-  const all = readJsonFile<Record<string, string>>(settingsFile(), {});
-  if (value === null) delete all[key];
-  else all[key] = value;
-  writeJsonFile(settingsFile(), all);
-}
 
 route('PUT', '/api/v1/settings/connections/github', async ({ req }) => {
   const body = await readJson(req);
@@ -186,7 +253,7 @@ route('PATCH', '/api/v1/projects/:id', async (ctx) => {
     if (!AGENTS.has(String(body.agent))) throw new HttpError(400, 'agent must be claude or codex', 'invalid');
     settings.agent = body.agent as Agent;
   }
-  if (body.model !== undefined) settings.model = body.model === null ? null : str(body.model, 'model', { pattern: MODEL });
+  if (body.model !== undefined) settings.model = body.model === null || body.model === 'auto' ? null : str(body.model, 'model', { pattern: MODEL });
   if (body.effort !== undefined) {
     if (body.effort !== null && !EFFORTS.includes(body.effort as (typeof EFFORTS)[number])) throw new HttpError(400, 'Unknown effort', 'invalid');
     settings.effort = (body.effort as string | null) ?? null;
@@ -200,6 +267,101 @@ route('PATCH', '/api/v1/projects/:id', async (ctx) => {
 });
 route('POST', '/api/v1/projects/:id/profile', (ctx) => ({ profile: refreshProfile(pid(ctx)) }));
 
+/* Skills (Lovable exports them as .zip in the same SKILL.md format) */
+route('GET', '/api/v1/skills', () => ({ skills: listSkills() }));
+route('GET', '/api/v1/skills/:name', (ctx) => readSkill(ctx.params.name));
+route('POST', '/api/v1/skills', async ({ req }) => {
+  const body = await readJson(req, 70 * 1024 * 1024);
+  const replace = body.replace === true;
+  const skill = typeof body.zip === 'string'
+    ? await installSkillFromZip(str(body.zip, 'zip', { max: 70 * 1024 * 1024, pattern: /^[A-Za-z0-9+/=]+$/ }), replace)
+    : installSkillFromMarkdown(str(body.markdown, 'markdown', { max: 100_000 }), replace);
+  audit({ action: 'skills.install', outcome: 'ok', detail: { name: skill.name, files: skill.files, bytes: skill.bytes, replace } });
+  return { skill, skills: listSkills() };
+});
+route('DELETE', '/api/v1/skills/:name', (ctx) => {
+  removeSkill(ctx.params.name);
+  audit({ action: 'skills.remove', outcome: 'ok', detail: { name: ctx.params.name } });
+  return { skills: listSkills() };
+});
+
+/* What the agent knows up front: workspace rules, project rules, the repo's rule file, the stack playbook */
+route('GET', '/api/v1/settings/instructions', () => ({ text: workspaceInstructions(), max: MAX_INSTRUCTIONS }));
+route('PUT', '/api/v1/settings/instructions', async ({ req }) => {
+  const body = await readJson(req);
+  const text = saveWorkspaceInstructions(typeof body.text === 'string' ? body.text : '');
+  audit({ action: 'settings.instructions', outcome: 'ok', detail: { length: text.length } });
+  return { text, max: MAX_INSTRUCTIONS };
+});
+route('GET', '/api/v1/projects/:id/knowledge', async (ctx) => {
+  const id = pid(ctx);
+  const meta = readMeta(id);
+  const engineKnowledge = await engine<{ customInstructions?: string; knowledgeFile?: string | null; knowledgeFileContent?: string }>(`/api/projects/${id}/instructions`).catch(() => null);
+  const playbook = playbookFor(meta.profile);
+  return {
+    instructions: engineKnowledge?.customInstructions ?? '',
+    max: MAX_INSTRUCTIONS,
+    repoFile: engineKnowledge?.knowledgeFile ?? null,
+    repoFilePreview: (engineKnowledge?.knowledgeFileContent ?? '').slice(0, 1200),
+    playbook: playbook ? { id: playbook.id, name: playbook.name, text: playbook.text } : null,
+    workspace: workspaceInstructions().length > 0,
+  };
+});
+route('PUT', '/api/v1/projects/:id/knowledge', async (ctx) => {
+  const id = pid(ctx);
+  const body = await readJson(ctx.req);
+  const text = (typeof body.instructions === 'string' ? body.instructions : '').replace(/\r\n/g, '\n').trim();
+  if (text.length > MAX_INSTRUCTIONS) throw new HttpError(400, `Keep project instructions under ${MAX_INSTRUCTIONS.toLocaleString()} characters (they are ${text.length.toLocaleString()}).`, 'too_long');
+  await engine(`/api/projects/${id}/instructions`, { method: 'PUT', body: { customInstructions: text } });
+  audit({ action: 'project.instructions', projectId: id, outcome: 'ok', detail: { length: text.length } });
+  return { instructions: text };
+});
+
+/* Remove a project from Command Handler. The GitHub repository is never touched. */
+async function removalPlan(id: string) {
+  const meta = readMeta(id);
+  if (activeRun(id)) throw new HttpError(409, 'The agent is working in this project. Stop it first, then remove the project.', 'busy');
+  if (isJobRunning(`sync:${id}`)) throw new HttpError(409, 'A GitHub sync is running for this project. Try again when it finishes.', 'busy');
+  let unsent = 0;
+  let unsaved = 0;
+  if (meta.source === 'github') {
+    try {
+      const status = await branchStatus(projectDir(id), meta.baseBranch, meta.repo?.defaultBranch ?? null);
+      unsent = meta.shipTo === 'branch' ? (status.upstream ? status.unpushed ?? 0 : status.ahead) : status.ahead;
+      unsaved = status.uncommitted.length;
+    } catch {
+      /* the folder may already be gone; removal still cleans up */
+    }
+  }
+  const copies = ['capture', 'db-sources'].some((dir) => fs.existsSync(path.join(config.dataDir, dir, id)));
+  return { meta, unsent, unsaved, copies };
+}
+route('POST', '/api/v1/projects/:id/remove/approval', async (ctx) => {
+  const id = pid(ctx);
+  const { meta, unsent, unsaved, copies } = await removalPlan(id);
+  const github = meta.source === 'github' && meta.repo;
+  const lines = github
+    ? [
+        `Removes ${meta.repo!.fullName} from Command Handler: its copy on this server, chat history, runs and images.`,
+        'Your GitHub repository is not touched. You can import it again any time.',
+      ]
+    : ['This project only exists in Command Handler. Removing it deletes it for good.'];
+  if (unsent) lines.push(`⚠️ ${unsent} ${unsent === 1 ? 'change here is' : 'changes here are'} not on GitHub yet and will be lost. Send ${unsent === 1 ? 'it' : 'them'} first to keep ${unsent === 1 ? 'it' : 'them'}.`);
+  if (unsaved) lines.push(`⚠️ ${unsaved} unsaved ${unsaved === 1 ? 'file' : 'files'} will be lost.`);
+  if (copies) lines.push('Saved database copies are moved to a removed folder on the server, not deleted.');
+  const phrase = !github ? 'delete forever' : unsent || unsaved ? 'remove anyway' : 'remove';
+  return requestApproval('project.remove', id, { unsent, unsaved }, lines, phrase);
+});
+route('POST', '/api/v1/projects/:id/remove', async (ctx) => {
+  const id = pid(ctx);
+  const body = await readJson(ctx.req);
+  const { unsent, unsaved } = await removalPlan(id);
+  consumeApproval(body.approvalId, body.confirm, 'project.remove', id, { unsent, unsaved });
+  const result = await removeProject(id, { keepDatabaseCopies: body.keepDatabaseCopies !== false });
+  audit({ action: 'project.remove', projectId: id, outcome: 'ok', detail: { ...result, unsent, unsaved } });
+  return result;
+});
+
 /* -------------------------------------------------------------------- runs */
 
 route('POST', '/api/v1/projects/:id/runs', async (ctx) => {
@@ -210,7 +372,7 @@ route('POST', '/api/v1/projects/:id/runs', async (ctx) => {
   const meta = readMeta(id);
   const agent = (body.agent ?? meta.settings.agent) as Agent;
   if (!AGENTS.has(agent)) throw new HttpError(400, 'agent must be claude or codex', 'invalid');
-  const model = body.model === undefined ? meta.settings.model : body.model === null ? null : str(body.model, 'model', { pattern: MODEL });
+  const model = body.model === undefined ? meta.settings.model : body.model === null || body.model === 'auto' ? null : str(body.model, 'model', { pattern: MODEL });
   const effort = body.effort === undefined ? meta.settings.effort : (body.effort as string | null);
   if (effort !== null && !EFFORTS.includes(effort as (typeof EFFORTS)[number])) throw new HttpError(400, 'Unknown effort', 'invalid');
   const images = Array.isArray(body.images) ? body.images.slice(0, 6).map((image: Record<string, unknown>, index: number) => ({
@@ -230,6 +392,17 @@ route('POST', '/api/v1/projects/:id/runs', async (ctx) => {
   return { run };
 });
 route('GET', '/api/v1/projects/:id/runs', (ctx) => ({ runs: listRuns(pid(ctx)), active: activeRun(pid(ctx)) }));
+/** What Auto would pick for this text right now, so the composer can say so before sending */
+route('POST', '/api/v1/projects/:id/auto/preview', async (ctx) => {
+  const id = pid(ctx);
+  const body = await readJson(ctx.req);
+  const meta = readMeta(id);
+  const mode = body.mode === 'build' ? 'build' : 'plan';
+  const prompt = str(body.prompt ?? '', 'prompt', { optional: true, max: 40_000 }) || '';
+  const context = await autoContext(meta.settings.agent);
+  const recent = listRuns(id, 20).filter((run) => run.mode === 'build' && run.status === 'failed' && run.kind === 'user' && Date.parse(run.finishedAt ?? run.startedAt) > Date.now() - 2 * 3600_000).length;
+  return pickModel({ mode, prompt, images: Math.max(0, Math.min(6, Number(body.images) || 0)), selection: body.selection === true, kind: 'user', repairAttempt: 0, recentFailures: recent }, context);
+});
 route('POST', '/api/v1/projects/:id/runs/stop', (ctx) => stopRun(pid(ctx)));
 route('GET', '/api/v1/projects/:id/messages', async (ctx) => {
   const id = pid(ctx);

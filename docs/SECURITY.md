@@ -48,7 +48,9 @@ Plus:
 - Agents get a minimal environment: no engine secrets (`ENCRYPTION_KEY`, `DATABASE_URL`), no tokens, and no `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`.
 - Preview installs and dev servers get the same clean environment.
 - Runs are limited by turns (120 build, 40 plan) and time (45 minutes by default), and can be stopped at any time.
-- Builds are refused while the working copy is on a protected branch.
+- A build started on a protected branch moves to a new working branch first.
+- A repository's own `.claude/settings.json` can't widen this: agent runs carry managed settings that ignore permission rules from any other settings file, block all hooks and allow no MCP servers. Its CLAUDE.md and AGENTS.md still load as instructions.
+- Installed skills live in one folder outside every project. Agents may read it (a skill can point at its own reference files) and can never write it. Uploaded skill archives are refused if they contain links, absolute paths or `..`, more than 200 files, a file over 1 MB or more than 10 MB in all; the unpacked size is checked before anything is unpacked.
 
 Honest limit: the Claude Code policy is pattern based. A determined agent could still find a command it does not recognise. That is why the machine or user isolation in docs/SETUP.md matters, and why nothing an agent does leaves the machine without your approval (see below).
 
@@ -61,6 +63,14 @@ Honest limit: the Claude Code policy is pattern based. A determined agent could 
 - In pull request mode, only the `wb/` working branch is pushed; protected branches (`main`, `master`, `production`, `prod`, `release`, `live`, `gh-pages`, and anything GitHub reports as protected) are refused, and merging happens on GitHub.
 - Agents themselves still cannot run git commands that change history, branches or remotes. When they combine a conflict they only edit files; the workspace finishes the merge.
 - Agents never commit on the base branch itself: a build started there moves to a new working branch first.
+
+### Updates from the app
+
+The app can only ask for an update. It drops an empty signal file that a root-owned systemd path unit watches; the root job deletes it unread, pulls the Command Handler source in `/root/wbsrc` (refusing if that copy has local edits) and runs the installer, exactly what the console steps do. Progress goes to `/var/lib/workbench-update`, which the app can read and only root can write, so a compromised app can't plant files there for root to follow. Asking needs the owner session and the typed phrase "update", and is refused while an agent is working. Whoever controls the GitHub repository's main branch controls what gets installed, the same as before this button existed.
+
+### Removing projects
+
+Removing a project deletes its copy on the server, chats, runs and images, never the GitHub repository. The confirmation phrase is "remove", "remove anyway" when unsent or unsaved work would be lost, and "delete forever" for a project that only exists in Command Handler. Saved database copies (FAILSAFE captures and dumps) are moved to `data/gateway/removed/` rather than deleted.
 
 ### Approvals
 

@@ -41,6 +41,17 @@ node scripts/test/e2e-database.mjs <projectId> /tmp/wbtest/db   # needs the fixt
 # GitHub sync with Lovable stood in for by a second clone (11 checks, makes its own throwaway repository)
 node scripts/test/e2e-sync.mjs
 
+# Auto model choice, repo settings lockdown, knowledge, skills, limit fallback, removal, updates (10 checks).
+# Start the gateway with WORKBENCH_SELF_UPDATE=1, WORKBENCH_UPDATE_STATE_DIR and WORKBENCH_UPDATE_REQUEST
+# pointing at test folders, and WORKBENCH_AGENT_PLUGIN_DIR set for both engine and gateway.
+node scripts/test/e2e-agent.mjs
+
+# Auto's picks on their own (after building the gateway, no stack needed)
+node scripts/test/unit-auto.mjs
+
+# The root update job against a stand-in installer. Writes to /etc and /var/lib: throwaway containers only
+WB_TEST_CONTAINER=1 bash scripts/test/selfupdate-check.sh
+
 # Image Studio against a stand-in Cloudflare API (start the gateway with WORKBENCH_CLOUDFLARE_API=http://127.0.0.1:4610)
 node scripts/test/e2e-images.mjs <projectId>
 ```

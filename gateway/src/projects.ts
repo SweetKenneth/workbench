@@ -12,7 +12,7 @@ import { engine, engineHealth, engineRequest } from './engine.js';
 import { getRepo, githubToken, githubUser, REPO_FULL_NAME, type RepoSummary } from './github.js';
 import { ensureIdentity, gitOk, newWorkingBranchName, BRANCH_NAME } from './git.js';
 import { HttpError, readJsonFile, writeJsonFile } from './util.js';
-import { getSecret } from './secrets.js';
+import { deleteSecret, getSecret } from './secrets.js';
 
 export interface ProjectSettings {
   agent: 'claude' | 'codex';
@@ -242,4 +242,51 @@ export function refreshProfile(id: string): ProjectProfile {
   const profile = profileProject(projectDir(id));
   writeMeta({ ...meta, profile });
   return profile;
+}
+
+/* ------------------------------------------------------------------- removal */
+
+export interface RemovalResult {
+  removed: string;
+  name: string;
+  /** Where saved database copies were moved, when they were kept */
+  databaseCopiesKeptAt: string | null;
+}
+
+/**
+ * Removes a project from Command Handler: its workspace folder, chat history, runs, images and
+ * settings. The GitHub repository is never touched. Saved database copies (FAILSAFE captures
+ * and dumps) may be the only backup of a database, so by default they are moved aside to
+ * data/removed/ instead of deleted.
+ */
+export async function removeProject(id: string, options: { keepDatabaseCopies: boolean }): Promise<RemovalResult> {
+  const meta = readMeta(id);
+  const name = meta.repo?.fullName ?? id;
+  const engineBase = engineHealth().projectsDir;
+
+  await engine(`/api/projects/${id}/preview/stop`, { method: 'POST' }).catch(() => undefined);
+  // The engine deletes its folder and records; if it no longer knows the project, delete the folder here
+  await engine(`/api/projects/${id}`, { method: 'DELETE', timeoutMs: 120_000 }).catch(() => undefined);
+  if (engineBase) {
+    const dir = path.resolve(engineBase, assertProjectId(id));
+    if (dir.startsWith(path.resolve(engineBase) + path.sep) && fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  const data = (...parts: string[]) => path.join(config.dataDir, ...parts);
+  for (const target of [data('projects', `${id}.json`), data('runs', `${id}.jsonl`), data('images', id)]) {
+    fs.rmSync(target, { recursive: true, force: true });
+  }
+
+  let keptAt: string | null = null;
+  const copies = [data('capture', id), data('db-sources', id)].filter((target) => fs.existsSync(target));
+  if (copies.length && options.keepDatabaseCopies) {
+    keptAt = data('removed', `${id}-${new Date().toISOString().replace(/[:.]/g, '-')}`);
+    fs.mkdirSync(keptAt, { recursive: true, mode: 0o700 });
+    for (const target of copies) fs.renameSync(target, path.join(keptAt, path.basename(path.dirname(target))));
+  } else {
+    for (const target of copies) fs.rmSync(target, { recursive: true, force: true });
+    for (const key of ['serviceKey', 'dbUrl']) deleteSecret(`db.${id}.${key}`);
+    for (const key of ['secrets', 'vault', 'oldKeys']) deleteSecret(`capture.${id}.${key}`);
+  }
+  return { removed: id, name, databaseCopiesKeptAt: keptAt };
 }

@@ -366,7 +366,44 @@ LockPersonality=true
 [Install]
 WantedBy=multi-user.target
 EOF
+  # One-tap updates from the app (Settings > Updates). The app only drops a signal file; root runs
+  # a fixed job (pull this source, run this installer) and writes progress where the app can read it.
+  SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+  printf 'APP=%q\nWB_USER=%q\nSRC=%q\n' "$APP" "$WB_USER" "$SRC_DIR" > /etc/workbench-update.conf
+  chmod 0644 /etc/workbench-update.conf
+  install -m 0755 "$SRC_DIR/scripts/self-update.sh" /usr/local/sbin/.workbench-self-update.new
+  mv -f /usr/local/sbin/.workbench-self-update.new /usr/local/sbin/workbench-self-update   # new inode: a running copy is never edited
+  install -d -m 0750 -o root -g "$WB_USER" /var/lib/workbench-update
+  install -d -m 0700 -o "$WB_USER" -g "$WB_USER" "$APP/data" "$APP/data/update"
+  cat > /etc/systemd/system/workbench-update.service <<UNIT
+# Written by scripts/server-bootstrap.sh. Runs scripts/self-update.sh when the app asks for an update.
+[Unit]
+Description=Update Command Handler (asked for from the app)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/workbench-self-update
+TimeoutStartSec=90min
+Nice=5
+UNIT
+  cat > /etc/systemd/system/workbench-update.path <<UNIT
+# Written by scripts/server-bootstrap.sh. Starts workbench-update.service when the app drops its signal file.
+[Unit]
+Description=Watch for update requests from Command Handler
+
+[Path]
+PathExists=$APP/data/update/request
+Unit=workbench-update.service
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+  set_env WORKBENCH_SELF_UPDATE 1
+
   systemctl daemon-reload
+  systemctl enable --now workbench-update.path >/dev/null 2>&1 || warn "Could not turn on updates from the app (systemctl enable workbench-update.path)."
   systemctl enable workbench >/dev/null 2>&1
   systemctl restart workbench
   up=0
@@ -386,8 +423,9 @@ case "\${1:-}" in
   stop)    sudo systemctl stop workbench && echo "Stopped until you run: workbench start" ;;
   start)   sudo systemctl start workbench && echo "Started." ;;
   signin)  sudo -u $WB_USER -H bash -lc 'claude auth login --claudeai; codex login --device-auth' ;;
-  update)  echo "Run: cd /root/wbsrc, git pull, then bash /root/wbsrc/scripts/server-bootstrap.sh" ;;
-  *)       echo "workbench status | logs | restart | stop | start | signin | update" ;;
+  update)  sudo systemctl start --no-block workbench-update.service && echo "Updating in the background. Follow along: workbench update-log" ;;
+  update-log) tail -n 40 -f /var/lib/workbench-update/update.log ;;
+  *)       echo "workbench status | logs | restart | stop | start | signin | update | update-log" ;;
 esac
 EOF
   chmod 755 /usr/local/bin/workbench
@@ -402,5 +440,5 @@ cat <<EOF
                          (each prints a link and a code; finish both on your phone)
                          or later inside Workbench: Settings > Agents
   Everyday commands:     workbench status | logs | restart | stop | start
-  Update later:          workbench update (shows the steps)
+  Update later:          in the app (Settings > Updates), or here: workbench update
 EOF
