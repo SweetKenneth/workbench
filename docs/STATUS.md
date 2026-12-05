@@ -18,7 +18,8 @@ What "tested" used as stand-ins, everywhere below: the **model** was a scripted 
 | Private workspace: owner passphrase, sessions, sign-out everywhere | Connected and tested | `e2e.mjs`: 401 without a session, wrong passphrase refused, login works |
 | Every request authenticated, including the event stream, preview pages and preview WebSockets | Connected and tested | `e2e.mjs` and manual curl: API, SSE and preview all answer 401 without the session |
 | CSRF protection (X-Workbench header and Origin check on writes) | Connected and tested | curl: write without the header and cross-origin write both refused |
-| Real backend connection with patch-level check | Connected and tested | gateway refuses to drive an engine without `workbench-4` |
+| Engine builds on a 4 GB server: low-memory mode (no type check or lint inside the build, webpack memory optimizations, one CPU) on machines under 12 GB | Connected and tested: peak memory measured at about 1.8 to 2.0 GB, down from 3.1 GB; every suite passed on the low-memory build |
+| Real backend connection with patch-level check | Connected and tested | gateway refuses to drive an engine without `workbench-5` |
 | Import an existing repository with history, working branch, framework and package manager detection | Connected and tested (local bare repo as GitHub) | `e2e.mjs`: Vite, npm and Supabase detected; history kept; `wb/...` branch created |
 | Imported repo never scaffolded, restructured or given files; `.gitignore` untouched; tracked `dist/` stays tracked | Connected and tested | `check-workbench.cjs`, `e2e.mjs` |
 | Chat to code with Claude Code (build mode) | Connected and tested (scripted model) | real CLI edits two files, checkpoint commit lands on the working branch |
