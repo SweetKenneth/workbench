@@ -45,9 +45,18 @@ grep -q "WORKBENCH_PATCH_LEVEL = '$patch_level'" lib/workbench/version.ts || { e
 # That peaks around 1.8 GB instead of 3+ GB. Node gets a 2.5 GB heap cap so it never stops
 # short, and swap covers the rest of the machine.
 mem_kb="$(awk '/^MemTotal/ {print $2}' /proc/meminfo 2>/dev/null || echo 0)"
+swap_kb="$(awk '/^SwapTotal/ {print $2}' /proc/meminfo 2>/dev/null || echo 0)"
 if [ "${mem_kb:-0}" -gt 0 ] && [ "$mem_kb" -lt 12582912 ]; then
   export WB_LOW_MEMORY_BUILD=1
-  export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--max-old-space-size=${WB_BUILD_HEAP_MB:-2560}"
+  # Let the build use what the machine really has, swap included, leaving about 768 MB for the
+  # system: a 4 GB server with 4 GB of swap gets 4 GB (more than that only makes it crawl).
+  heap_mb=$(( (mem_kb + swap_kb) / 1024 - 768 ))
+  [ "$heap_mb" -gt 4096 ] && heap_mb=4096
+  [ "$heap_mb" -lt 2048 ] && heap_mb=2048
+  export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--max-old-space-size=${WB_BUILD_HEAP_MB:-$heap_mb}"
+  # An old build cache is loaded into memory at the start of every build; start clean instead
+  rm -rf "$ENGINE/.next/cache"
+  echo "Low-memory build: $(( mem_kb / 1024 )) MB memory, $(( swap_kb / 1024 )) MB swap, build may use ${WB_BUILD_HEAP_MB:-$heap_mb} MB."
 fi
 
 say "2/5 Engine: install and build (this takes a few minutes the first time)"
