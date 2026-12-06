@@ -35,6 +35,7 @@ import { captureInfo, copySecrets, copyStorage, endCapture, planSecretsCopy, pla
 import { deployableFunctions, deployFunctions, planDeploy } from './functions-deploy.js';
 import fs from 'node:fs';
 import path from 'node:path';
+import { addTrack, listTracks, removeTrack, streamTrack } from './music.js';
 import { cloudflareStatus, connectCloudflare, deleteImage, generateImage, imageFile, listImages, saveImageToProject } from './images.js';
 
 type Ctx = { req: IncomingMessage; res: ServerResponse; params: Record<string, string>; query: URLSearchParams; principal: Principal };
@@ -127,7 +128,7 @@ route('PUT', '/api/v1/settings/auto', async ({ req }) => {
     writeSetting('auto.style', body.style === 'balanced' ? null : String(body.style));
   }
   if (body.extraCredits !== undefined) writeSetting('auto.extraCredits', body.extraCredits === true ? '1' : null);
-  if (body.codexFallback !== undefined) writeSetting('auto.codexFallback', body.codexFallback === false ? '0' : null);
+  if (body.codexFallback !== undefined) writeSetting('auto.codexFallback', body.codexFallback === true ? '1' : null);
   audit({ action: 'settings.auto', outcome: 'ok', detail: { style: body.style, extraCredits: body.extraCredits, codexFallback: body.codexFallback } });
   const context = await autoContext('claude');
   return autoSummary(context, await readUsage());
@@ -266,6 +267,12 @@ route('PATCH', '/api/v1/projects/:id', async (ctx) => {
   return { settings };
 });
 route('POST', '/api/v1/projects/:id/profile', (ctx) => ({ profile: refreshProfile(pid(ctx)) }));
+
+/* Music: the owner's own songs, shuffled in the app. Stored on this server, never in the repository. */
+route('GET', '/api/v1/music', () => ({ tracks: listTracks() }));
+route('POST', '/api/v1/music', async ({ req }) => ({ track: await addTrack(req, typeof req.headers['x-filename'] === 'string' ? req.headers['x-filename'] : undefined) }));
+route('GET', '/api/v1/music/:track', ({ req, res, params }) => streamTrack(params.track, req, res), true);
+route('DELETE', '/api/v1/music/:track', ({ params }) => removeTrack(params.track));
 
 /* Skills (Lovable exports them as .zip in the same SKILL.md format) */
 route('GET', '/api/v1/skills', () => ({ skills: listSkills() }));

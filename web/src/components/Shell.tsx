@@ -6,6 +6,7 @@ import { Sidebar } from './Sidebar';
 import { Chat } from './Chat';
 import { Output, type OutputTab } from './Output';
 import { Home } from './Home';
+import { MusicDock } from './Music';
 import { BuildScreen, isSetupScreen, MoreScreen, ProjectsScreen, ScreenHeader, SetupScreen } from './Screens';
 import { ImportDialog } from './ImportDialog';
 import { SettingsDialog } from './SettingsDialog';
@@ -24,6 +25,7 @@ export function Shell({ onSignedOut }: { onSignedOut: () => void }) {
       {importing && <ImportDialog onClose={() => setImporting(false)} />}
       {settings && <SettingsDialog onClose={() => setSettings(false)} onSignedOut={onSignedOut} />}
       <Toasts />
+      <MusicDock />
       <UpdateOverlay />
     </>
   );
@@ -90,7 +92,7 @@ function DesktopShell({ openImport, openSettings }: { openImport: () => void; op
 }
 
 export type MobileTab = 'home' | 'projects' | 'chat' | 'build' | 'more';
-export type MobileScreen = MobileTab | 'code' | 'changes' | 'checks' | 'logs' | 'preview' | 'history' | 'ship' | 'database' | 'studio' | 'agents' | 'knowledge' | 'connections' | 'projectsettings' | 'updates' | 'security';
+export type MobileScreen = MobileTab | 'code' | 'changes' | 'checks' | 'logs' | 'preview' | 'history' | 'ship' | 'database' | 'studio' | 'agents' | 'knowledge' | 'connections' | 'projectsettings' | 'updates' | 'security' | 'music';
 const TABS: Array<{ id: MobileTab; label: string; icon: Parameters<typeof Icon>[0]['name'] }> = [
   { id: 'home', label: 'Home', icon: 'home' },
   { id: 'projects', label: 'Projects', icon: 'project' },
@@ -119,7 +121,7 @@ function MobileShell({ openImport, onSignedOut }: { openImport: () => void; onSi
     if (fill) setPrefill({ ...fill, nonce: Date.now() });
     go('chat');
   };
-  const needsProject = !['home', 'projects', 'more', 'agents', 'connections', 'security'].includes(screen);
+  const needsProject = !['home', 'projects', 'more', 'agents', 'connections', 'security', 'music', 'knowledge', 'updates'].includes(screen);
   const current: MobileScreen = !project && needsProject ? 'home' : screen;
   const activeTab: MobileTab = TABS.some((t) => t.id === current) ? (current as MobileTab) : parent;
   return (

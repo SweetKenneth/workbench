@@ -219,6 +219,32 @@ chown -R "$WB_USER:$WB_USER" "$WB_HOME/.local" "$WB_HOME/.npm-global" "$WB_HOME/
 as_user 'npm install -g --no-audit --no-fund --loglevel=error @anthropic-ai/claude-code @openai/codex >/dev/null'
 note "Claude Code $(as_user 'claude --version 2>/dev/null' | head -1), Codex $(as_user 'codex --version 2>/dev/null' | head -1)"
 
+# Codex keeps its edits inside the project with bubblewrap, which needs user namespaces.
+# Ubuntu 24.04 blocks those for ordinary programs, so every Codex write was refused. Allow
+# them for bubblewrap only (the system copy and the one bundled with Codex). If this can't be
+# done, the engine notices and runs Codex inside the workspace's own isolation instead.
+apt-get install -y -qq bubblewrap >/dev/null 2>&1 || true
+if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" = "1" ] && command -v apparmor_parser >/dev/null 2>&1; then
+  cat > /etc/apparmor.d/workbench-bwrap <<'APPARMOR'
+abi <abi/4.0>,
+include <tunables/global>
+
+# Written by Command Handler's installer: lets bubblewrap create the user namespaces
+# Codex's sandbox needs. Nothing else is allowed or changed.
+profile workbench-bwrap /{usr/bin/bwrap,**/codex-resources/bwrap} flags=(unconfined) {
+  userns,
+  include if exists <local/workbench-bwrap>
+}
+APPARMOR
+  apparmor_parser -r /etc/apparmor.d/workbench-bwrap >/dev/null 2>&1 && note "Codex sandbox allowed by AppArmor." \
+    || warn "Could not load the Codex sandbox rule; Codex will run inside the workspace isolation instead."
+fi
+if as_user 'd=$(mktemp -d) && cd "$d" && codex sandbox -c "sandbox_mode=\"workspace-write\"" -- /bin/sh -c "echo ok > p && cat p" >/dev/null 2>&1; r=$?; rm -rf "$d"; exit $r'; then
+  note "Codex sandbox works."
+else
+  note "Codex sandbox isn't available here; Codex runs inside the workspace isolation instead."
+fi
+
 # ----------------------------------------------------------------------------- code
 bold "4/7 Workbench code"
 # No token given: borrow root's GitHub CLI sign-in (gh auth login), if there is one.

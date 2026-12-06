@@ -1,6 +1,9 @@
 // Phone screens around the existing panels: Build (checks at a glance), More (everything else),
 // Projects, and the header every sub-screen shares.
-import { useMemo, type ReactNode } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
+import { MusicSettings } from './Music';
+import { useMusic } from '../music';
+import { setSplashEnabled, splashEnabled } from './Splash';
 import { useWorkspace } from '../store';
 import { Icon, type IconName } from '../icons';
 import { Mascot, moodFor } from './Brand';
@@ -70,7 +73,7 @@ const CREATE: MenuItem[] = [
   { id: 'studio', label: 'Image Studio', hint: 'Make images free with AI and save them into the app', icon: 'image', tint: 'magenta', needsProject: true },
 ];
 const SHIP: MenuItem[] = [
-  { id: 'ship', label: 'Ship and deploy', hint: 'Branch, push, pull request, Vercel', icon: 'rocket', tint: 'ember', needsProject: true },
+  { id: 'ship', label: 'Ship and deploy', hint: 'Get latest, send to GitHub, Vercel', icon: 'rocket', tint: 'ember', needsProject: true },
   { id: 'database', label: 'Database and FAILSAFE', hint: 'Move and back up the backend', icon: 'database', tint: 'ok', needsProject: true },
 ];
 
@@ -79,6 +82,8 @@ export function MoreScreen({ go }: { go: (screen: MobileScreen) => void }) {
   const agents = status?.agents ?? {};
   const connections = status?.connections ?? {};
   const signedIn = (['claude', 'codex'] as const).filter((agent) => agents[agent]?.signedIn).map((agent) => (agent === 'claude' ? 'Claude' : 'Codex'));
+  const music = useMusic();
+  const musicHint = music.tracks.length ? `${music.tracks.length} ${music.tracks.length === 1 ? 'song' : 'songs'}${music.playing ? `, playing ${music.current?.title}` : ''}` : 'Add your songs, intro screen';
   const setup: MenuItem[] = [
     { id: 'agents', label: 'Agents and models', hint: signedIn.length ? `${signedIn.join(' and ')} signed in, Auto picks models` : 'No agent signed in yet', icon: 'sparkle', tint: 'violet' },
     { id: 'knowledge', label: 'Instructions and skills', hint: 'Rules the agent follows, skills from Lovable', icon: 'book', tint: 'magenta' },
@@ -86,6 +91,9 @@ export function MoreScreen({ go }: { go: (screen: MobileScreen) => void }) {
     { id: 'projectsettings', label: 'This project', hint: 'Auto repair and detected setup', icon: 'tune', tint: 'cyan', needsProject: true },
     { id: 'updates', label: 'Updates', hint: update?.latest?.behind ? `${update.latest.behind} new ${update.latest.behind === 1 ? 'change' : 'changes'} ready` : 'Command Handler is up to date', icon: 'download', tint: 'cyan' },
     { id: 'security', label: 'Security', hint: 'Devices, sign out, audit log', icon: 'lock', tint: 'slate' },
+  ];
+  const fun: MenuItem[] = [
+    { id: 'music', label: 'Music and intro', hint: musicHint, icon: 'music', tint: 'magenta' },
   ];
   const badge = (id: MobileScreen) => {
     if (id === 'changes' && git && git.ahead + git.uncommitted.length > 0) return { value: git.ahead + git.uncommitted.length, bad: false };
@@ -132,12 +140,13 @@ export function MoreScreen({ go }: { go: (screen: MobileScreen) => void }) {
         {menu('Workspace', WORKSPACE)}
         {menu('Ship', SHIP)}
         {menu('Setup', setup)}
+        {menu('Fun', fun)}
       </div>
     </div>
   );
 }
 
-const SETUP_TITLES: Record<string, string> = { agents: 'Agents and models', knowledge: 'Instructions and skills', connections: 'Connections', projectsettings: 'This project', updates: 'Updates', security: 'Security' };
+const SETUP_TITLES: Record<string, string> = { music: 'Music', agents: 'Agents and models', knowledge: 'Instructions and skills', connections: 'Connections', projectsettings: 'This project', updates: 'Updates', security: 'Security' };
 
 export function SetupScreen({ id, onBack, onSignedOut }: { id: MobileScreen; onBack: () => void; onSignedOut: () => void }) {
   return (
@@ -145,6 +154,7 @@ export function SetupScreen({ id, onBack, onSignedOut }: { id: MobileScreen; onB
       <ScreenHeader title={SETUP_TITLES[id] ?? 'Settings'} onBack={onBack} />
       <div className="screen-scroll">
         <div className="setup-body">
+          {id === 'music' && <><MusicSettings /><SplashCard /></>}
           {id === 'agents' && <Agents />}
           {id === 'knowledge' && <KnowledgeSettings />}
           {id === 'connections' && <Connections />}
@@ -167,6 +177,22 @@ export function ProjectsScreen({ openImport, onOpened }: { openImport: () => voi
         <ProjectList onOpened={onOpened} />
         <div className="pad"><button className="btn wide" onClick={openImport}><Icon name="github" size={16} /> Import from GitHub</button></div>
       </div>
+    </div>
+  );
+}
+
+function SplashCard() {
+  const [on, setOn] = useState(splashEnabled);
+  return (
+    <div className="settings-list">
+      <section className="setting-card">
+        <div className="setting-head"><h3>Opening screen</h3></div>
+        <p className="small muted">The 8 second KESJr intro that plays when you open the app. Tap it any time to skip.</p>
+        <label className="check-row">
+          <input type="checkbox" checked={on} onChange={(event) => { setSplashEnabled(event.target.checked); setOn(event.target.checked); }} />
+          <span>Play the intro when the app opens</span>
+        </label>
+      </section>
     </div>
   );
 }

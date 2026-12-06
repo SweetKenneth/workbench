@@ -1,8 +1,8 @@
 # Engine patches
 
-Upstream: `https://github.com/anymorph-ai/Claudable` at `321469f` (v3.2.1), recorded in `engine/UPSTREAM`. The eleven files in `engine/patches/` are `git format-patch` output, applied with `git am` by `scripts/setup.sh`. When an update raises `patch_level` in `engine/UPSTREAM`, setup rebuilds the engine branch from the pinned commit with every patch, so existing installs pick up new patches. New logic lives in new files under `lib/workbench/` and `app/api/workbench/`, so the edits to upstream files stay small.
+Upstream: `https://github.com/anymorph-ai/Claudable` at `321469f` (v3.2.1), recorded in `engine/UPSTREAM`. The twelve files in `engine/patches/` are `git format-patch` output, applied with `git am` by `scripts/setup.sh`. When an update raises `patch_level` in `engine/UPSTREAM`, setup rebuilds the engine branch from the pinned commit with every patch, so existing installs pick up new patches. New logic lives in new files under `lib/workbench/` and `app/api/workbench/`, so the edits to upstream files stay small.
 
-The gateway checks `GET /api/workbench/health` and refuses to run agents unless the engine reports patch level `workbench-5`.
+The gateway checks `GET /api/workbench/health` and refuses to run agents unless the engine reports patch level `workbench-6`.
 
 ## What changed and why
 
@@ -30,6 +30,7 @@ The gateway checks `GET /api/workbench/health` and refuses to run agents unless 
 | Smarter, leaner runs (0010) | A custom system prompt; repo settings could widen the tool policy; knowledge sent with every message; no usage reading | Claude Code's own coding prompt with the workspace rules appended; managed lockdown of repo permission rules, hooks and MCP servers; context sent per session and on change; skills from a local plugin folder (read-only to agents); usage limits and model errors reported to the gateway; plan usage read without spending usage; an exact version the account offers runs as itself |
 | Machine tools | Agents guess what is installed | Run instructions name the design and media tools found on PATH (ImageMagick, ffmpeg, cwebp, pngquant, optipng, jpegoptim, rsvg-convert, potrace, exiftool, rg), so agents use them instead of installing packages |
 | Low-memory builds | `next build` peaked above 3 GB and failed on a 4 GB server | With WB_LOW_MEMORY_BUILD=1 (set by setup.sh on machines under 12 GB) the build skips its own type check and lint, uses webpack memory optimizations and one CPU: about 1.8 GB peak |
+| Codex sandbox check | On Ubuntu 24.04 Codex's sandbox (bubblewrap) can't start, so every write was refused | The engine checks once whether the sandbox starts; if not, Codex runs inside the workspace's own isolation. The installer also allows bubblewrap through AppArmor so the real sandbox works |
 
 ## Tests
 

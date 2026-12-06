@@ -62,6 +62,8 @@ Honest limit: the Claude Code policy is pattern based. A determined agent could 
 - Send (the default) pushes to the project's base branch, usually `main`, so work made here and in Lovable stays in one place. It first brings in GitHub's newer commits, and refuses to send any file that still has conflict marks. Nothing reaches GitHub automatically: the only automatic step is pulling GitHub's changes in when the workspace has nothing of its own to lose.
 - In pull request mode, only the `wb/` working branch is pushed; protected branches (`main`, `master`, `production`, `prod`, `release`, `live`, `gh-pages`, and anything GitHub reports as protected) are refused, and merging happens on GitHub.
 - Agents themselves still cannot run git commands that change history, branches or remotes. When they combine a conflict they only edit files; the workspace finishes the merge.
+- Codex normally runs in its own sandbox. Where the OS blocks that sandbox (Ubuntu 24.04 without the installer's AppArmor rule), Codex runs with the same boundary as the rest of the workspace: its own Linux user, a read-only system, other users' files and server folders hidden. Plan runs stay read-only by instruction and any file a plan run changes is reported.
+- Music uploads are checked by content (not by name), capped at 30 MB each and 800 MB in all, stored outside the repository with owner-only file permissions, and streamed only to a signed-in session.
 - Agents never commit on the base branch itself: a build started there moves to a new working branch first.
 
 ### Updates from the app

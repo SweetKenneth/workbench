@@ -48,6 +48,8 @@ The full machine-readable description is [openapi.yaml](openapi.yaml). This page
 | GET, PUT | `/api/v1/projects/{id}/knowledge` | This project's rules ({instructions}), plus which repo rule file and playbook apply |
 | GET, POST | `/api/v1/skills` | List skills; install one. Body {zip: base64} or {markdown}, replace?: boolean. 409 when the name exists and replace isn't set |
 | GET, DELETE | `/api/v1/skills/{name}` | Read a SKILL.md; remove a skill |
+| GET, POST | `/api/v1/music` | List songs; upload one (raw audio body, X-Filename header with the URI-encoded name; MP3, M4A, WAV or OGG, checked by content, up to 30 MB) |
+| GET, DELETE | `/api/v1/music/{track}` | Stream a song (supports Range, 206); remove it |
 | POST | `/api/v1/projects/{id}/remove/approval` | Approval to remove a project from Command Handler (phrase: "remove", "remove anyway" when unsent or unsaved work would be lost, "delete forever" for a project that only exists here) |
 | POST | `/api/v1/projects/{id}/remove` | Body {approvalId, confirm, keepDatabaseCopies? (default true)}. The GitHub repository is never touched |
 | GET | `/api/v1/system/update[?refresh=1]` | Current version, what's new on GitHub, and update progress with the last log lines (tokens scrubbed) |

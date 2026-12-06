@@ -141,7 +141,7 @@ const repo = path.join(projectsDir, 'mrphbl');
 fs.mkdirSync(path.join(repo, 'supabase'), { recursive: true });
 fs.writeFileSync(path.join(repo, 'supabase/config.toml'), `project_id = "${OLD_REF}"\n`);
 execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo });
-const engine = http.createServer((req, res) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ patchLevel: 'workbench-5', projectsDir })); });
+const engine = http.createServer((req, res) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ patchLevel: 'workbench-6', projectsDir })); });
 await new Promise((resolve) => engine.listen(0, '127.0.0.1', resolve));
 Object.assign(process.env, {
   WORKBENCH_ENV_FILE: '/dev/null', WORKBENCH_DATA_DIR: path.join(work, 'data'), WORKBENCH_SECRET_KEY: crypto.randomBytes(32).toString('base64'),

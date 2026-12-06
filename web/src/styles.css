@@ -377,7 +377,7 @@ input:focus, textarea:focus { border-color: var(--accent); }
 /* Code */
 .codeview { display: grid; grid-template-columns: minmax(180px, 32%) 1fr; height: 100%; }
 .codeview:not(:has(.code-tree)) { grid-template-columns: 1fr; }
-.codeview.mobile { grid-template-columns: 1fr; }
+.codeview.code-mobile { grid-template-columns: 1fr; }
 .code-tree { border-right: 1px solid var(--line); overflow: auto; padding: 6px; }
 .code-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .editor-tabs { display: flex; align-items: center; gap: 2px; padding: 4px 6px; border-bottom: 1px solid var(--line); flex: none; }

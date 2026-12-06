@@ -200,7 +200,8 @@ export async function autoContext(preferredAgent: Agent, options: { refresh?: bo
   return {
     style: (['balanced', 'save', 'best'] as AutoStyle[]).includes(style as AutoStyle) ? (style as AutoStyle) : 'balanced',
     allowExtraCredits: readSetting('auto.extraCredits') === '1',
-    codexFallback: readSetting('auto.codexFallback') !== '0',
+    // Off unless the owner turns it on: Auto stays with Claude rather than switching agents mid-chat
+    codexFallback: readSetting('auto.codexFallback') === '1',
     preferredAgent,
     claude: { signedIn: !models?.claude?.error, families: familyStates(models?.claude ?? null, usage) },
     codex: {

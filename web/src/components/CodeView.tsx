@@ -54,7 +54,7 @@ export function CodeView({ mobile }: { mobile?: boolean }) {
 
   const showTreeNow = mobile ? !active || showTree : showTree;
   return (
-    <div className={`codeview${mobile ? ' mobile' : ''}`}>
+    <div className={`codeview${mobile ? ' code-mobile' : ''}`}>
       {showTreeNow && (
         <div className="code-tree">
           <FileTree large={mobile} onOpen={() => mobile && setShowTree(false)} />

@@ -242,7 +242,7 @@ export function AutoSettingsCard() {
         <span>Let Auto use models that cost extra usage credits</span>
       </label>
       <label className="check-row">
-        <input type="checkbox" checked={auto?.codexFallback ?? true} onChange={(e) => void save({ codexFallback: e.target.checked })} />
+        <input type="checkbox" checked={auto?.codexFallback ?? false} onChange={(e) => void save({ codexFallback: e.target.checked })} />
         <span>When every Claude model is at its limit, use Codex (if it's signed in)</span>
       </label>
       <div className="family-list">

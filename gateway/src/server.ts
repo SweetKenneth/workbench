@@ -68,7 +68,16 @@ function serveStatic(req: http.IncomingMessage, res: http.ServerResponse, url: U
     res.writeHead(400).end();
     return;
   }
-  if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(root, 'index.html');
+  if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) {
+    // A missing file (say an old app version's script after an update) must be a plain 404.
+    // Answering with index.html made Safari refuse it as a script and show a white screen.
+    if (path.extname(url.pathname) || url.pathname.startsWith('/assets/')) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end('Not found');
+      return;
+    }
+    file = path.join(root, 'index.html');
+  }
   if (!fs.existsSync(file)) {
     res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end('The workspace UI is not built yet. Run `npm run build` in web/.');
@@ -78,7 +87,8 @@ function serveStatic(req: http.IncomingMessage, res: http.ServerResponse, url: U
   const immutable = file.includes(`${path.sep}assets${path.sep}`);
   res.writeHead(200, {
     'Content-Type': MIME[ext] ?? 'application/octet-stream',
-    'Cache-Control': immutable ? 'public, max-age=31536000, immutable' : 'no-cache',
+    // The page itself is never stored, so a phone always gets the current app after an update
+    'Cache-Control': immutable ? 'public, max-age=31536000, immutable' : ext === '.html' ? 'no-store' : 'no-cache',
   });
   if (req.method === 'HEAD') {
     res.end();

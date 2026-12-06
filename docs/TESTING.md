@@ -54,6 +54,9 @@ WB_TEST_CONTAINER=1 bash scripts/test/selfupdate-check.sh
 
 # Image Studio against a stand-in Cloudflare API (start the gateway with WORKBENCH_CLOUDFLARE_API=http://127.0.0.1:4610)
 node scripts/test/e2e-images.mjs <projectId>
+
+# Music library: upload, byte-range streaming, refusals, removal (5 checks)
+node scripts/test/e2e-music.mjs
 ```
 
 `WORKBENCH_AGENT_ENV_PASSTHROUGH`, `WORKBENCH_GIT_HOST` and `WORKBENCH_TEST_ALLOW_LOCAL_DB` exist for tests. Do not set them on the real machine.

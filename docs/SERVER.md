@@ -72,6 +72,14 @@ workbench update     # same as Update now in the app
 workbench update-log # follow an update
 ```
 
+## Music
+
+More > Music and intro. Upload MP3s from the phone's Files app; they're kept in `data/music` on the server (not in the repository, so nothing about them is public) and play only for you. iPhone only lets sound start from a tap, so the shuffle begins with your first tap after opening the app.
+
+## Codex on Ubuntu 24.04
+
+Codex keeps its edits inside the project with a Linux sandbox (bubblewrap), which Ubuntu 24.04 blocks by default. The installer allows it through AppArmor for bubblewrap only. If that ever fails, the engine notices and runs Codex inside the workspace's own isolation instead, so Codex can always write to the project.
+
 ## Image Studio (free)
 
 More > Image Studio. It uses your own free Cloudflare account: Cloudflare gives 10,000 free Workers AI units a day, which is roughly a few hundred fast images. Create the account at dash.cloudflare.com, copy the Account ID from the right side of the Workers and Pages page, then My Profile > API Tokens > Create Token > Workers AI template. Paste both into the Studio's connect screen. The token is stored encrypted on the server and never sent to the browser. When the day's allowance runs out the Studio says so; it resets at midnight UTC.

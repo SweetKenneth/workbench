@@ -6,17 +6,18 @@ import { Icon } from '../icons';
 import { AutoSettingsCard } from './Models';
 import { ProjectInstructionsCard, SkillsCard, WorkspaceInstructionsCard } from './Knowledge';
 import { UpdatesCard } from './Updates';
+import { MusicSettings } from './Music';
 
-type Tab = 'agents' | 'knowledge' | 'connections' | 'project' | 'updates' | 'security';
+type Tab = 'agents' | 'knowledge' | 'connections' | 'project' | 'updates' | 'security' | 'music';
 
 export function SettingsDialog({ onClose, onSignedOut }: { onClose: () => void; onSignedOut: () => void }) {
   const [tab, setTab] = useState<Tab>('agents');
   return (
     <Dialog title="Settings" onClose={onClose} wide>
       <div className="segmented" role="tablist">
-        {(['agents', 'knowledge', 'connections', 'project', 'updates', 'security'] as Tab[]).map((item) => (
+        {(['agents', 'knowledge', 'connections', 'project', 'updates', 'music', 'security'] as Tab[]).map((item) => (
           <button key={item} role="tab" aria-selected={tab === item} className={tab === item ? 'on' : ''} onClick={() => setTab(item)}>
-            {{ agents: 'Agents', knowledge: 'Instructions', connections: 'Connections', project: 'This project', updates: 'Updates', security: 'Security' }[item]}
+            {{ agents: 'Agents', knowledge: 'Instructions', connections: 'Connections', project: 'This project', updates: 'Updates', music: 'Music', security: 'Security' }[item]}
           </button>
         ))}
       </div>
@@ -26,6 +27,7 @@ export function SettingsDialog({ onClose, onSignedOut }: { onClose: () => void; 
         {tab === 'connections' && <Connections />}
         {tab === 'project' && <ProjectSettings />}
         {tab === 'updates' && <div className="settings-list"><UpdatesCard /></div>}
+        {tab === 'music' && <MusicSettings />}
         {tab === 'security' && <Security onSignedOut={onSignedOut} />}
       </div>
     </Dialog>

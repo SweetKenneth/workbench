@@ -1,0 +1,157 @@
+From 731bdea66f71020bae2aa4185e55082ea7c1d8c4 Mon Sep 17 00:00:00 2001
+From: Workbench <workbench@localhost>
+Date: Sat, 5 Dec 2026 17:44:32 -0600
+Subject: [PATCH] workbench: Codex checks its sandbox and falls back to the
+ workspace isolation
+
+Codex keeps edits inside the project with bubblewrap. Ubuntu 24.04 blocks the user
+namespaces bubblewrap needs, so every command Codex ran was refused and it reported it
+had no permission to write. The engine now checks once whether the sandbox starts; when
+it doesn't, Codex runs inside the workspace's own isolation (its own Linux user, read-only
+system, other folders hidden) instead of failing.
+---
+ lib/services/cli/codex.ts   | 57 ++++++++++++++++++++++++++++++++++---
+ lib/workbench/version.ts    |  3 +-
+ scripts/check-effort.cjs    |  7 +++++
+ scripts/check-workbench.cjs |  2 ++
+ 4 files changed, 64 insertions(+), 5 deletions(-)
+
+diff --git a/lib/services/cli/codex.ts b/lib/services/cli/codex.ts
+index d8ea4fc..ad648ee 100644
+--- a/lib/services/cli/codex.ts
++++ b/lib/services/cli/codex.ts
+@@ -510,13 +510,60 @@ Work directly in the current directory. Do not create subdirectories unless spec
+  * inside the workspace (network on, so installs work). WORKBENCH_CODEX_SANDBOX can
+  * force another policy for machines where the OS sandbox is unavailable.
+  */
+-export function codexSandboxFor(mode: RunMode): 'read-only' | 'workspace-write' | 'danger-full-access' {
+-  if (mode === 'plan') return 'read-only';
++export function codexSandboxFor(mode: RunMode, sandboxWorks = true): 'read-only' | 'workspace-write' | 'danger-full-access' {
+   const forced = process.env.WORKBENCH_CODEX_SANDBOX;
++  // Without a working OS sandbox every command Codex runs is refused, even reading files, so it
++  // runs inside the workspace's own isolation instead (its own Linux user, read-only system,
++  // other folders hidden). Plan runs stay read-only by instruction, and the plan guard below
++  // reports any file a plan run changed.
++  if (!sandboxWorks) return 'danger-full-access';
++  if (mode === 'plan') return 'read-only';
+   if (forced === 'danger-full-access' || forced === 'workspace-write') return forced;
+   return 'workspace-write';
+ }
+ 
++let sandboxProbe: Promise<boolean> | null = null;
++
++/**
++ * Whether Codex's own Linux sandbox (bubblewrap) can start on this machine. Ubuntu 24.04 blocks
++ * the user namespaces it needs unless an AppArmor rule allows them, and then every write fails
++ * and Codex reports it has no permission. Checked once per engine start, in a scratch folder.
++ */
++export function codexSandboxWorks(): Promise<boolean> {
++  if (process.env.WORKBENCH_CODEX_SANDBOX === 'danger-full-access') return Promise.resolve(false);
++  if (!sandboxProbe) {
++    sandboxProbe = (async () => {
++      const os = await import('os');
++      const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-sandbox-check-'));
++      try {
++        const ok = await new Promise<boolean>((resolve) => {
++          const child = spawn(CODEX_EXECUTABLE, ['sandbox', '-c', 'sandbox_mode="workspace-write"', '--', '/bin/sh', '-c', 'echo ok > probe && cat probe'], {
++            cwd: dir,
++            env: CODEX_ENV(),
++            stdio: ['ignore', 'pipe', 'pipe'],
++          });
++          let out = '';
++          let err = '';
++          child.stdout?.on('data', (chunk) => { out += String(chunk); });
++          child.stderr?.on('data', (chunk) => { err += String(chunk); });
++          const timer = setTimeout(() => { child.kill('SIGKILL'); resolve(false); }, 20_000);
++          child.on('error', () => { clearTimeout(timer); resolve(false); });
++          child.on('close', (code) => {
++            clearTimeout(timer);
++            const works = code === 0 && out.includes('ok');
++            if (!works) console.warn('[CodexService] Codex sandbox unavailable here; using the workspace isolation instead.', err.trim().split('\n').slice(-2).join(' '));
++            resolve(works);
++          });
++        });
++        return ok;
++      } finally {
++        await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
++      }
++    })();
++  }
++  return sandboxProbe;
++}
++
+ export function buildCodexArgs(
+   repoPath: string,
+   prompt: string,
+@@ -525,8 +572,9 @@ export function buildCodexArgs(
+   mode: RunMode = 'build',
+   importedRepo: boolean = false,
+   replyStyle: ReplyStyle = 'friendly',
++  sandboxWorks: boolean = true,
+ ): string[] {
+-  const sandbox = codexSandboxFor(mode);
++  const sandbox = codexSandboxFor(mode, sandboxWorks);
+   const instructions = `${importedRepo ? IMPORTED_REPO_INSTRUCTIONS : AUTO_INSTRUCTIONS}\n\n${modeInstructions(mode, replyStyle)}`;
+   // Workbench: only settings Codex 0.172 recognises. The upstream list also passed
+   // include_apply_patch_tool, include_plan_tool, tools.web_search_request,
+@@ -620,7 +668,8 @@ async function executeCodex(
+   if (mode === 'plan') {
+     capturePlanBaseline(repoPath, requestId);
+   }
+-  const codexArgs = buildCodexArgs(repoPath, promptWithContext, normalizedModel, reasoningEffort, mode, importedRepo, replyStyle);
++  const sandboxWorks = await codexSandboxWorks();
++  const codexArgs = buildCodexArgs(repoPath, promptWithContext, normalizedModel, reasoningEffort, mode, importedRepo, replyStyle, sandboxWorks);
+ 
+   console.log('[CodexService] Spawning Codex CLI', {
+     projectId,
+diff --git a/lib/workbench/version.ts b/lib/workbench/version.ts
+index eb7b974..c748c9e 100644
+--- a/lib/workbench/version.ts
++++ b/lib/workbench/version.ts
+@@ -1,5 +1,5 @@
+ /** Workbench patch level. The gateway requires this exact value. */
+-export const WORKBENCH_PATCH_LEVEL = 'workbench-5';
++export const WORKBENCH_PATCH_LEVEL = 'workbench-6';
+ 
+ export const WORKBENCH_SAFEGUARDS = [
+   'run-modes:plan-readonly,build',
+@@ -19,4 +19,5 @@ export const WORKBENCH_SAFEGUARDS = [
+   'usage:plan-windows',
+   'models:exact-ids',
+   'build:low-memory',
++  'codex:sandbox-check',
+ ] as const;
+diff --git a/scripts/check-effort.cjs b/scripts/check-effort.cjs
+index 1654736..3d1c1fe 100644
+--- a/scripts/check-effort.cjs
++++ b/scripts/check-effort.cjs
+@@ -67,6 +67,13 @@ async function main() {
+   assert(hasFlag(codexArgs, '--model', 'gpt-6.2-sol'));
+   assert.equal(codexArgs.at(-1), 'Add a footer');
+   assert(!buildCodexArgs('/repo', 'Add a footer', 'gpt-6.2-sol').some(arg => arg.startsWith('model_reasoning_effort')));
++  // Codex's own sandbox when it works; the workspace's isolation when the OS blocks it
++  const { codexSandboxFor } = load('lib/services/cli/codex');
++  assert.equal(codexSandboxFor('build', true), 'workspace-write');
++  assert.equal(codexSandboxFor('plan', true), 'read-only');
++  assert.equal(codexSandboxFor('build', false), 'danger-full-access');
++  const blocked = buildCodexArgs('/repo', 'Add a footer', 'default', undefined, 'build', true, 'friendly', false);
++  assert.equal(blocked[blocked.indexOf('--sandbox') + 1], 'danger-full-access');
+ 
+   const geminiArgs = geminiCli.buildArgs({ prompt: 'Add a footer', model: 'gemini-4-carbon', reasoningEffort: 'high' });
+   assert(hasFlag(geminiArgs, '--model', 'gemini-4-carbon'), geminiArgs.join(' '));
+diff --git a/scripts/check-workbench.cjs b/scripts/check-workbench.cjs
+index 5f71788..40b5f66 100644
+--- a/scripts/check-workbench.cjs
++++ b/scripts/check-workbench.cjs
+@@ -37,6 +37,8 @@ const codexLog = path.join(scratch, 'codex-calls.jsonl');
+ fs.writeFileSync(path.join(bin, 'codex'), [
+   '#!/usr/bin/env node',
+   "const fs = require('fs');",
++  // The engine's one-time sandbox check: works unless the test says the OS blocks it
++  "if (process.argv[2] === 'sandbox') { if (process.env.FAKE_CODEX_NO_SANDBOX) { process.stderr.write('bwrap: setting up uid map: Permission denied\\n'); process.exit(1); } require('child_process').execFileSync(process.argv[process.argv.indexOf('--') + 1], process.argv.slice(process.argv.indexOf('--') + 2), { stdio: 'inherit' }); process.exit(0); }",
+   `fs.appendFileSync(${JSON.stringify(codexLog)}, JSON.stringify({ argv: process.argv.slice(2), env: Object.keys(process.env) }) + '\\n');`,
+   "const emit = (event) => process.stdout.write(JSON.stringify(event) + '\\n');",
+   "emit({ type: 'thread.started', thread_id: 'wb-thread' });",
+-- 
+2.43.0
+
