@@ -12,7 +12,8 @@ import http from 'node:http';
 import path from 'node:path';
 import { assertSafeConfig, config } from './config.js';
 import { authenticate, isSecureRequest } from './auth.js';
-import { checkEngine } from './engine.js';
+import { checkEngine, engineHealth } from './engine.js';
+import { sweepProjects } from './gitlock.js';
 import { handleApi } from './routes.js';
 import { closeAllPreviewProxies } from './preview-proxy.js';
 import { audit } from './audit.js';
@@ -123,11 +124,28 @@ server.requestTimeout = 0; // event streams and uploads are long-lived; auth run
 server.listen(config.port, config.bindHost, async () => {
   console.log(`[gateway] listening on http://${config.bindHost}:${config.port}`);
   const health = await checkEngine();
+  sweepGitLocks();
   console.log(health.ok ? `[gateway] engine ok (${health.patchLevel}, Claudable ${health.upstreamVersion})` : `[gateway] engine not ready: ${health.error}`);
   audit({ action: 'gateway.start', outcome: 'ok', actor: 'system', detail: { bind: config.bindHost, port: config.port, engine: health.ok } });
 });
 
-setInterval(() => void checkEngine(), 30_000).unref();
+// Git locks left in projects by a restart or an interrupted command are cleared once the
+// projects folder is known (only when no git is running in that project)
+let swept = false;
+function sweepGitLocks() {
+  if (swept) return;
+  const dir = engineHealth().projectsDir;
+  if (!dir) return;
+  swept = true;
+  try {
+    const removed = sweepProjects(dir);
+    if (removed) audit({ action: 'git.locks.cleared', outcome: 'ok', actor: 'system', detail: { removed } });
+  } catch (error) {
+    console.warn('[gateway] git lock sweep failed:', (error as Error).message);
+  }
+}
+
+setInterval(() => void checkEngine().then(sweepGitLocks), 30_000).unref();
 
 function shutdown() {
   closeAllPreviewProxies();

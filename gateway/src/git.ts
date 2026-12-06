@@ -16,6 +16,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { config } from './config.js';
 import { HttpError, lastLines, run, type RunResult } from './util.js';
+import { clearIfStale, inTurn, isLockError, isWriter, lockPathFrom, STILL_LOCKED } from './gitlock.js';
 
 const askpassPath = path.join(os.tmpdir(), `workbench-askpass-${process.getuid?.() ?? 'u'}.sh`);
 
@@ -34,6 +35,8 @@ function gitEnv(token?: string | null): NodeJS.ProcessEnv {
     LANG: 'C.UTF-8',
     GIT_TERMINAL_PROMPT: '0',
     GIT_CONFIG_NOSYSTEM: '1',
+    // status and diff skip the index lock, so a look at the repository never blocks a change to it
+    GIT_OPTIONAL_LOCKS: '0',
     HTTPS_PROXY: process.env.HTTPS_PROXY,
     https_proxy: process.env.https_proxy,
     NO_PROXY: process.env.NO_PROXY,
@@ -47,7 +50,9 @@ function gitEnv(token?: string | null): NodeJS.ProcessEnv {
   return env;
 }
 
-export async function git(cwd: string, args: string[], opts: { token?: string | null; timeoutMs?: number; onLine?: (line: string) => void } = {}): Promise<RunResult> {
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function runGit(cwd: string, args: string[], opts: { token?: string | null; timeoutMs?: number; onLine?: (line: string) => void }): Promise<RunResult> {
   const base = opts.token ? ['-c', 'credential.helper=', '-c', 'core.askPass='] : [];
   // core.askPass is cleared so GIT_ASKPASS from the environment wins
   return run('git', [...base, ...args], {
@@ -58,9 +63,36 @@ export async function git(cwd: string, args: string[], opts: { token?: string | 
   });
 }
 
+/** How long a command waits for another git process in the same project before giving up */
+const LOCK_WAIT_MS = Number(process.env.WORKBENCH_GIT_LOCK_WAIT_MS || 20_000);
+
+export type GitResult = RunResult & { locked?: boolean };
+
+/**
+ * Runs git. Commands that change the repository take turns per project, and a lock file left
+ * behind by an interrupted git is cleared (only when no git is running there) and the command
+ * retried. A command that fails on a lock did nothing, so retrying it is safe.
+ */
+export async function git(cwd: string, args: string[], opts: { token?: string | null; timeoutMs?: number; onLine?: (line: string) => void } = {}): Promise<GitResult> {
+  const attempt = async (): Promise<GitResult> => {
+    const deadline = Date.now() + LOCK_WAIT_MS;
+    let result: GitResult = await runGit(cwd, args, opts);
+    while (result.code !== 0 && isLockError(`${result.stderr}\n${result.stdout}`)) {
+      if (Date.now() > deadline) return { ...result, locked: true };
+      const lock = lockPathFrom(result.stderr, cwd);
+      const workTree = lock && lock.includes(`${path.sep}.git${path.sep}`) ? lock.slice(0, lock.indexOf(`${path.sep}.git${path.sep}`)) : cwd;
+      if (!(lock && clearIfStale(lock, workTree))) await sleep(400);
+      result = await runGit(cwd, args, opts);
+    }
+    return result;
+  };
+  return isWriter(args) ? inTurn(cwd, attempt) : attempt();
+}
+
 export async function gitOk(cwd: string, args: string[], opts: Parameters<typeof git>[2] = {}): Promise<string> {
   const result = await git(cwd, args, opts);
   if (result.code !== 0) {
+    if (result.locked) throw new HttpError(409, STILL_LOCKED, 'git_busy');
     const detail = lastLines(result.stderr || result.stdout, 6).replace(/https:\/\/[^@\s]+@/g, 'https://***@');
     throw new HttpError(result.timedOut ? 504 : 500, `git ${args[0]} failed${result.timedOut ? ' (timed out)' : ''}: ${detail}`, 'git_failed');
   }

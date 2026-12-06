@@ -12,6 +12,7 @@ import path from 'node:path';
 import { config } from './config.js';
 import { projectDir } from './projects.js';
 import { run } from './util.js';
+import { git } from './git.js';
 import type { CaptureState, StoredObject } from './capture.js';
 import { CAPTURE_FUNCTION_NAME } from './capture-function.js';
 
@@ -168,18 +169,18 @@ export async function writeBackendMap(projectId: string, input: { state: Capture
   ].join('\n'));
 
   // Commit on the working branch only
-  const branch = (await run('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: root })).stdout.trim();
+  const branch = (await git(root, ['rev-parse', '--abbrev-ref', 'HEAD'])).stdout.trim();
   if (!branch.startsWith(config.workingBranchPrefix)) {
     input.log(`Backend map written to failsafe/ (not committed: ${branch} is not a working branch).`);
     return null;
   }
-  await run('git', ['add', '--', 'failsafe'], { cwd: root });
-  const commit = await run('git', ['commit', '-q', '-m', 'FAILSAFE: backend map (API, schema, storage, secrets by name, move report)', '--', 'failsafe'], { cwd: root });
+  await git(root, ['add', '--', 'failsafe']);
+  const commit = await git(root, ['commit', '-q', '-m', 'FAILSAFE: backend map (API, schema, storage, secrets by name, move report)', '--', 'failsafe']);
   if (commit.code !== 0 && !/nothing to commit/.test(commit.stdout + commit.stderr)) {
     input.log(`Backend map written to failsafe/ but not committed: ${commit.stderr.trim().slice(0, 200)}`);
     return null;
   }
-  const sha = (await run('git', ['rev-parse', 'HEAD'], { cwd: root })).stdout.trim();
+  const sha = (await git(root, ['rev-parse', 'HEAD'])).stdout.trim();
   input.log(`Backend map committed on ${branch} (${sha.slice(0, 7)}).`);
   return sha;
 }

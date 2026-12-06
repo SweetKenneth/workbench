@@ -61,6 +61,10 @@ node scripts/test/e2e-music.mjs
 # Rejected sign-in: the run stops within seconds with one clear message, status shows signed out,
 # and a good run clears it (3 checks; uses the fake model's 401 scenario)
 node scripts/test/e2e-signin.mjs
+
+# Git lock files: a lock left by a killed git is cleared, one held by a running git is waited for
+# and never removed, 24 jobs at once don't collide, startup sweep (5 checks, after building the gateway)
+node scripts/test/unit-gitlock.mjs
 ```
 
 `WORKBENCH_AGENT_ENV_PASSTHROUGH`, `WORKBENCH_GIT_HOST` and `WORKBENCH_TEST_ALLOW_LOCAL_DB` exist for tests. Do not set them on the real machine.

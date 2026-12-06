@@ -143,6 +143,17 @@ async function main() {
   assert.ok(files.includes('src/fromWorkspace.ts') && files.includes('src/fromLovable2.ts'));
   pass('Send: brings in Lovable\'s newer commit, saves the stray lockfile, pushes to main without forcing');
 
+  // 2b. A git killed mid-way (time limit, restart during an update) leaves .git/index.lock behind.
+  //     Send must clear it and go through, not show "Another git process seems to be running".
+  commitHere('src/afterCrash.ts', 'export const afterCrash = 1\n', 'AI checkpoint: add afterCrash');
+  fs.writeFileSync(`${dir}/src/unsaved.ts`, 'export const unsaved = 1\n');
+  fs.writeFileSync(`${dir}/.git/index.lock`, '');
+  const afterCrash = await send();
+  assert.equal(afterCrash.status, 'succeeded', afterCrash.error);
+  assert.ok(!fs.existsSync(`${dir}/.git/index.lock`));
+  assert.ok(git(remote, 'ls-tree', '--name-only', '-r', 'main').includes('src/unsaved.ts'));
+  pass('Send after a git was killed mid-way: the leftover lock is cleared and everything is sent');
+
   // 3. Lockfile changed on both sides: GitHub's copy is used, nothing to decide
   commitHere('package-lock.json', '{"lockfileVersion":3,"workspace":true}\n', 'AI checkpoint: lockfile');
   lovable('package-lock.json', '{"lockfileVersion":3,"lovable":true}\n', 'Lovable: lockfile');

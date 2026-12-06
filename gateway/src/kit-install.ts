@@ -9,7 +9,8 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { config } from './config.js';
 import { projectDir } from './projects.js';
-import { HttpError, run } from './util.js';
+import { HttpError } from './util.js';
+import { git } from './git.js';
 
 const kitRoot = () => path.join(config.repoRoot, 'failsafe-kit');
 export const KIT_FILES = ['supabase/functions/failsafe/index.ts', 'src/components/failsafe/failsafeRunner.ts', 'src/components/failsafe/FailsafePanel.tsx'];
@@ -28,16 +29,16 @@ Do not change the FAILSAFE files or anything else.`;
 /** Writes the kit into the project's working copy and commits it on the working branch. */
 export async function installKitInRepo(projectId: string) {
   const root = projectDir(projectId);
-  const branch = (await run('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: root })).stdout.trim();
+  const branch = (await git(root, ['rev-parse', '--abbrev-ref', 'HEAD'])).stdout.trim();
   if (!branch.startsWith(config.workingBranchPrefix)) throw new HttpError(409, `Start a working branch first (the project is on ${branch}).`, 'not_working_branch');
   for (const rel of KIT_FILES) {
     const to = path.join(root, rel);
     fs.mkdirSync(path.dirname(to), { recursive: true });
     fs.copyFileSync(path.join(kitRoot(), rel), to);
   }
-  await run('git', ['add', '--', ...KIT_FILES], { cwd: root });
-  const commit = await run('git', ['commit', '-q', '-m', 'Add FAILSAFE backup kit (edge function and admin page)', '--', ...KIT_FILES], { cwd: root });
+  await git(root, ['add', '--', ...KIT_FILES]);
+  const commit = await git(root, ['commit', '-q', '-m', 'Add FAILSAFE backup kit (edge function and admin page)', '--', ...KIT_FILES]);
   if (commit.code !== 0 && !/nothing to commit/.test(commit.stdout + commit.stderr)) throw new Error(`git commit failed: ${commit.stderr.trim().slice(0, 300)}`);
-  const sha = (await run('git', ['rev-parse', 'HEAD'], { cwd: root })).stdout.trim();
+  const sha = (await git(root, ['rev-parse', 'HEAD'])).stdout.trim();
   return { branch, commit: sha, files: KIT_FILES, wireUpPrompt: WIRE_UP_PROMPT };
 }
