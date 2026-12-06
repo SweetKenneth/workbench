@@ -10,6 +10,8 @@ import { activity, EMOTE, kindOf, phasesFor, runMessages } from './activity';
 import { ProjectThumb } from './Sidebar';
 import type { Mode, Run } from '../types';
 import type { MobileScreen } from './Shell';
+import { isAccountProblem, navigate } from './ui';
+import { prettyModel } from './Models';
 
 const PLAN_WORDS = /^(plan|ask|review|explain|why|how|what|where|which|should|can|could|is|are|does|do)\b/i;
 const BUILD_WORDS = /^(fix|build|add|make|change|update|create|refactor|remove|delete|rename|implement|move|wire|connect|style|write)\b/i;
@@ -53,7 +55,7 @@ export function Home({ go, openChat }: { go: (screen: MobileScreen) => void; ope
   const agentReady = Boolean(project && status?.agents?.[project.settings.agent]?.signedIn);
   const agent = project?.settings.agent ?? 'claude';
   const modelName = models[agent]?.models.find((item) => item.id === project?.settings.model)?.name
-    ?? (project?.settings.model ? project.settings.model : runs.find((item) => item.agent === agent && !item.model && item.modelName)?.modelName ?? 'default model');
+    ?? (project?.settings.model ? (project.settings.model === 'auto' ? 'Auto' : prettyModel(project.settings.model)) : runs.find((item) => item.agent === agent && !item.model && item.modelName)?.modelName ?? 'default model');
 
   useEffect(() => {
     get('/api/v1/settings/reply-style').then((result) => setStyle(result.style)).catch(() => undefined);
@@ -84,7 +86,10 @@ export function Home({ go, openChat }: { go: (screen: MobileScreen) => void; ope
     if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); void send(); }
   };
 
-  const says = speech(mood, project?.name ?? null, run, lastStep ? activity(lastStep) : runStatusText);
+  const signedOutReason = !run && last?.status === 'failed' && isAccountProblem(last.errors?.[0]) ? last.errors[0] : null;
+  const says = signedOutReason
+    ? { title: 'I’m signed out. 🔑', sub: 'Sign in again in Agents and I’ll get right back to work.' }
+    : speech(mood, project?.name ?? null, run, lastStep ? activity(lastStep) : runStatusText);
   const emote = run ? EMOTE[kindOf(lastStep)] : MOOD_EMOTE[mood];
 
   return (
@@ -221,7 +226,8 @@ function LastRun({ run, onOpen, onPreview, onFix }: { run: Run; onOpen: () => vo
       <span className="plate-title">{emoji} {summaryOf(run)}</span>
       <p className="plate-prompt">{run.prompt}</p>
       <div className="row-actions" onClick={(e) => e.stopPropagation()}>
-        {failed ? <button className="btn primary small" onClick={onFix}>🔧 Fix it</button>
+        {failed && isAccountProblem(run.errors[0]) ? <button className="btn primary small" onClick={() => navigate('agents')}>🔑 Sign in again</button>
+          : failed ? <button className="btn primary small" onClick={onFix}>🔧 Fix it</button>
           : run.mode === 'build' && run.changedFiles.length > 0 ? <button className="btn primary small" onClick={onPreview}>👀 Open preview</button>
           : <button className="btn primary small" onClick={onOpen}>📋 Read the {run.mode === 'plan' ? 'plan' : 'reply'}</button>}
       </div>

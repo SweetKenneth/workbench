@@ -60,7 +60,7 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
         </div>
       ) : (
         <>
-          <p className="muted small">The repository is cloned with its full history onto the dev machine. Work happens on a new working branch; your default branch is never pushed to.</p>
+          <p className="muted small">The repository is copied with its full history onto your server. Changes made elsewhere, like in Lovable, come in with Get latest, and Send puts your work back on main (or a pull request, if you prefer). Nothing on GitHub is ever overwritten.</p>
           {!connected && <p className="form-error small">GitHub is not connected, so only public repositories can be imported. Add a token in Settings to see your private repositories.</p>}
           {connected && (
             <label className="search wide">

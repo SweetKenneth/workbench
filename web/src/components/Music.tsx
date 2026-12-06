@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { del } from '../api';
 import { Icon } from '../icons';
-import { next, pause, play, refreshTracks, setEnabled, setMuted, setVolume, startOnFirstTap, useMusic } from '../music';
+import { next, pause, play, refreshTracks, setEnabled, setMuted, setVolume, startOnFirstTap, useMusic, volumeWorks } from '../music';
 import { useWorkspace } from '../store';
 import { navigate } from './ui';
 
@@ -27,12 +27,20 @@ export function MusicDock() {
 
   if (!music.tracks.length) return null;
   const silent = music.muted || music.volume === 0;
+  const waiting = music.enabled && music.needsTap && !music.playing;
 
   return (
     <div className={`music-dock${open ? ' open' : ''}`} ref={panel}>
+      {waiting && !open && (
+        <button className="vinyl-hint" onClick={() => void play()}>Tap to play</button>
+      )}
       <button
-        className={`vinyl${music.playing ? ' spinning' : ''}${silent ? ' silent' : ''}`}
-        onClick={() => setOpen((value) => !value)}
+        className={`vinyl${music.playing ? ' spinning' : ''}${silent ? ' silent' : ''}${waiting ? ' waiting' : ''}`}
+        onClick={() => {
+          // A tap on the record is itself permission to play on iPhone: start right away if waiting
+          if (waiting) void play();
+          setOpen((value) => !value);
+        }}
         aria-label={music.playing ? `Playing ${music.current?.title ?? 'music'}. Music controls` : 'Music controls'}
         aria-expanded={open}
       >
@@ -54,12 +62,16 @@ export function MusicDock() {
               <Icon name={silent ? 'mute' : 'volume'} size={15} />
             </button>
           </div>
-          <label className="music-volume">
-            <span className="sr-only">Volume</span>
-            <Icon name="mute" size={13} />
-            <input type="range" min={0} max={100} step={1} value={Math.round((music.muted ? 0 : music.volume) * 100)} onChange={(event) => setVolume(Number(event.target.value) / 100)} />
-            <Icon name="volume" size={13} />
-          </label>
+          {volumeWorks() ? (
+            <label className="music-volume">
+              <span className="sr-only">Volume</span>
+              <Icon name="mute" size={13} />
+              <input type="range" min={0} max={100} step={1} value={Math.round((music.muted ? 0 : music.volume) * 100)} onChange={(event) => setVolume(Number(event.target.value) / 100)} />
+              <Icon name="volume" size={13} />
+            </label>
+          ) : (
+            <p className="small muted">Use your iPhone's side buttons for volume.</p>
+          )}
           {music.error && <p className="small bad">{music.error}</p>}
           <button className="link small" onClick={() => { setOpen(false); navigate('music'); }}>Songs and settings</button>
         </div>
@@ -127,17 +139,24 @@ export function MusicSettings() {
           <h3><Icon name="music" size={16} /> Your music</h3>
         </div>
         <p className="small muted">
-          Your songs shuffle while you work, stored privately on your server and never in the app's code. iPhone only lets sound start from a tap, so the music begins with your first tap after opening the app.
+          Your songs shuffle while you work, stored privately on your server and never in the app's code. iPhone only lets sound start from a tap, so the music begins with your first tap after opening the app. It plays even with the ringer switch on silent; use the side buttons or the slider for volume.
         </p>
         <label className="check-row">
           <input type="checkbox" checked={music.enabled} onChange={(event) => setEnabled(event.target.checked)} />
           <span>Play music in the app</span>
         </label>
-        <label className="music-volume wide">
-          <span className="small">Volume</span>
-          <input type="range" min={0} max={100} value={Math.round((music.muted ? 0 : music.volume) * 100)} onChange={(event) => setVolume(Number(event.target.value) / 100)} />
-          <span className="small nowrap">{music.muted ? 'Muted' : `${Math.round(music.volume * 100)}%`}</span>
-        </label>
+        {volumeWorks() ? (
+          <label className="music-volume wide">
+            <span className="small">Volume</span>
+            <input type="range" min={0} max={100} value={Math.round((music.muted ? 0 : music.volume) * 100)} onChange={(event) => setVolume(Number(event.target.value) / 100)} />
+            <span className="small nowrap">{music.muted ? 'Muted' : `${Math.round(music.volume * 100)}%`}</span>
+          </label>
+        ) : (
+          <p className="small muted">This iPhone controls web audio volume with its side buttons only.</p>
+        )}
+        {music.enabled && music.needsTap && music.tracks.length > 0 && (
+          <p className="small">iPhone needs one tap to allow sound. Tap Play below, or tap anywhere in the app.</p>
+        )}
         <input ref={input} type="file" accept="audio/*,.mp3,.m4a,.wav,.ogg" multiple hidden onChange={(event) => void upload(event.target.files)} />
         <div className="row-actions">
           <button className="btn primary" disabled={Boolean(busy)} onClick={() => input.current?.click()}>

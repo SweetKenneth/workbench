@@ -78,7 +78,7 @@ export const config = {
   gitHost: (process.env.WORKBENCH_GIT_HOST || 'https://github.com').replace(/\/+$/, ''),
   engineUrl: (process.env.WORKBENCH_ENGINE_URL || 'http://127.0.0.1:3000').replace(/\/+$/, ''),
   engineDir: path.resolve(process.env.WORKBENCH_ENGINE_DIR || path.join(repoRoot, 'engine', 'claudable')),
-  requiredPatchLevel: 'workbench-6',
+  requiredPatchLevel: 'workbench-7',
   webDist: path.resolve(process.env.WORKBENCH_WEB_DIST || path.join(repoRoot, 'web', 'dist')),
   sessionDays: int('WORKBENCH_SESSION_DAYS', 14),
   runMaxMinutes: int('WORKBENCH_RUN_MAX_MINUTES', 45),

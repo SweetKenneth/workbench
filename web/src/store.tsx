@@ -124,6 +124,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [revision, setRevision] = useState(0);
   const toastId = useRef(1);
   const currentId = useRef<string | null>(projectId);
+  const noticeAt = useRef(new Map<string, number>());
 
   const notify = useCallback((text: string, tone: Toast['tone'] = 'info') => {
     const id = toastId.current++;
@@ -304,11 +305,20 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           void refreshPreview();
           setRevision((value) => value + 1);
           if (data.run.status === 'failed' && !data.run.auto) notify(`Run failed: ${data.run.errors?.[0] ?? 'see the chat'}`, 'error');
+          // A failed run may mean the agent was signed out: refresh what the app says about sign-in
+          if (data.run.status === 'failed') void refreshStatus();
           void refreshAuto();
           break;
-        case 'run.notice':
-          if (data.text) notify(String(data.text), 'info');
+        case 'run.notice': {
+          // Retry notices can come every few seconds; one toast per run every 30 seconds is enough
+          const key = String(data.runId ?? '');
+          const now = Date.now();
+          if (data.text && (!/trying again \(/.test(String(data.text)) || now - (noticeAt.current.get(key) ?? 0) > 30_000)) {
+            noticeAt.current.set(key, now);
+            notify(String(data.text), 'info');
+          }
           break;
+        }
         case 'diagnostics.started':
           setDiagnostics({ running: true });
           break;

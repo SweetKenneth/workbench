@@ -1,0 +1,190 @@
+From bb99c533fdefe1ac318281b50aeb8f524d7d7f2f Mon Sep 17 00:00:00 2001
+From: workbench <workbench@localhost>
+Date: Sat, 5 Dec 2026 19:05:31 -0600
+Subject: [PATCH] workbench: stop runs when the Claude sign-in is rejected and
+ say so
+
+---
+ lib/services/cli/agent-auth.ts | 17 ++++++++++++++-
+ lib/services/cli/claude.ts     | 39 ++++++++++++++++++++++++++++++++++
+ lib/workbench/models.ts        | 10 ++++++++-
+ lib/workbench/version.ts       |  3 ++-
+ 4 files changed, 66 insertions(+), 3 deletions(-)
+
+diff --git a/lib/services/cli/agent-auth.ts b/lib/services/cli/agent-auth.ts
+index 1339b4d..305b5ce 100644
+--- a/lib/services/cli/agent-auth.ts
++++ b/lib/services/cli/agent-auth.ts
+@@ -89,11 +89,25 @@ export function parseCodexAuthStatus(exitCode: number | null, output: string): A
+   return /API key/i.test(output) ? { signedIn: true, detail: 'API key' } : { signedIn: true };
+ }
+ 
++/* Workbench: `claude auth status` only checks that a saved sign-in exists, not that it still
++   works. When a run's sign-in is rejected, remember it so status stops saying "ready" until the
++   owner signs in again or a run succeeds. */
++const rejected = new Map<CLIType, string>();
++export function noteSignInRejected(agent: CLIType, reason: string): void {
++  rejected.set(agent, reason);
++}
++export function clearSignInRejected(agent: CLIType): void {
++  rejected.delete(agent);
++}
++
+ async function checkClaude(): Promise<AgentAuthStatus> {
+   // Prints JSON either way and exits with 1 while signed out
+   const result = await runCommand('claude', ['auth', 'status', '--json'], STATUS_TIMEOUT_MS);
+   try {
+-    return parseClaudeAuthStatus(result.stdout);
++    const status = parseClaudeAuthStatus(result.stdout);
++    const reason = rejected.get('claude');
++    if (status.signedIn && reason) return { signedIn: false, error: reason };
++    return status;
+   } catch {
+     return { signedIn: false, error: lastLine(result.stderr) ?? 'Could not read the Claude Code sign-in status' };
+   }
+@@ -144,6 +158,7 @@ function finishSignIn(record: SignInRecord, state: Exclude<AgentSignInState, 'wa
+     return;
+   }
+   record.session = { ...record.session, state, ...(error ? { error } : {}) };
++  if (state === 'succeeded') clearSignInRejected(record.session.agent);
+   clearTimeout(record.timer);
+   record.stop();
+ }
+diff --git a/lib/services/cli/claude.ts b/lib/services/cli/claude.ts
+index 656e911..e443f66 100644
+--- a/lib/services/cli/claude.ts
++++ b/lib/services/cli/claude.ts
+@@ -35,6 +35,17 @@ import {
+   type RunMode,
+ } from '@/lib/workbench/policy';
+ import { capturePlanBaseline, verifyPlanLeftTreeClean } from '@/lib/workbench/plan-guard';
++import { clearSignInRejected, noteSignInRejected } from '@/lib/services/cli/agent-auth';
++
++/** Request failures that retrying can't fix, with what the owner should do */
++const ACCOUNT_PROBLEMS: Record<string, string> = {
++  authentication_failed: "Claude Code isn't signed in anymore (its sign-in was rejected). Sign in again in More > Agents and models, then send this again.",
++  oauth_org_not_allowed: "Claude Code's sign-in isn't allowed for this organization. Sign in again in More > Agents and models with the right account.",
++  account_on_hold: 'The Claude account is on hold. Check it at claude.ai, then sign in again in More > Agents and models.',
++  verification_required: 'The Claude account needs verifying at claude.ai before Claude Code can run.',
++  cloud_credential_error: "Claude Code's credentials were refused. Sign in again in More > Agents and models.",
++  billing_error: 'Claude needs a billing fix or extra usage credits before it can run this. Check your plan at claude.ai.',
++};
+ 
+ type ToolAction = 'Edited' | 'Created' | 'Read' | 'Deleted' | 'Generated' | 'Searched' | 'Executed';
+ 
+@@ -649,6 +660,7 @@ export async function executeClaude(
+   console.log(`[ClaudeService] Effort: ${configuredEffort ?? 'model default'}`);
+ 
+   const abortController = new AbortController();
++  let accountStop: string | null = null;
+   const runHandle = activeRunRegistry.register(
+     projectId,
+     'claude',
+@@ -1069,6 +1081,21 @@ export async function executeClaude(
+         });
+         continue;
+       }
++      // Workbench: Claude Code retries failed requests for minutes. A rejected sign-in or an
++      // account problem never fixes itself by retrying, so end the run now and say what to do;
++      // anything else (busy, rate limited) shows as a retry notice instead of a silent wait.
++      if (message.type === 'system' && (message as { subtype?: string }).subtype === 'api_retry') {
++        const retry = message as unknown as { attempt?: number; max_retries?: number; error?: string; error_status?: number | null };
++        const cause = String(retry.error ?? 'unknown');
++        const account = ACCOUNT_PROBLEMS[cause];
++        if (account) {
++          accountStop = account;
++          if (cause !== 'billing_error') noteSignInRejected('claude', account);
++          throw new Error(account);
++        }
++        publishStatus('retrying', `Claude is ${cause === 'rate_limit' ? 'rate limited' : cause === 'overloaded' ? 'busy' : 'having trouble'} right now, trying again (${retry.attempt ?? 1} of ${retry.max_retries ?? '?'})`);
++        continue;
++      }
+       if (message.type === 'assistant' && (message as { error?: string }).error) {
+         const code = String((message as { error?: string }).error);
+         const blocks = Array.isArray(message.message?.content) ? (message.message.content as Array<{ type?: string; text?: string }>) : [];
+@@ -1221,6 +1248,7 @@ export async function executeClaude(
+       } else if (message.type === 'result') {
+         // Final result
+         console.log('[ClaudeService] Task completed:', message.subtype);
++        if (message.subtype === 'success') clearSignInRejected('claude');
+         if (runMode === 'plan') {
+           await verifyPlanLeftTreeClean(projectId, absoluteProjectPath, requestId);
+         } else {
+@@ -1282,6 +1310,17 @@ export async function executeClaude(
+       emittedCompletedStatus = true;
+     }
+   } catch (error) {
++    if (accountStop) {
++      const note = await createMessage({ projectId, role: 'system', messageType: 'error', content: accountStop, cliSource: 'claude', requestId }).catch(() => null);
++      if (note) streamManager.publish(projectId, { type: 'message', data: serializeMessage(note, { requestId }) });
++      publishStatus('error', accountStop);
++      await safeMarkFailed(accountStop);
++      if (!emittedCompletedStatus) {
++        publishStatus('completed', `Claude Code failed: ${accountStop}`);
++        emittedCompletedStatus = true;
++      }
++      return;
++    }
+     if (runHandle.isAborted() || abortController.signal.aborted) {
+       const stopMsg = await createMessage({
+         projectId,
+diff --git a/lib/workbench/models.ts b/lib/workbench/models.ts
+index 9b51ee9..a6d81c7 100644
+--- a/lib/workbench/models.ts
++++ b/lib/workbench/models.ts
+@@ -7,6 +7,7 @@
+  */
+ 
+ import { spawn } from 'child_process';
++import { clearSignInRejected, noteSignInRejected } from '@/lib/services/cli/agent-auth';
+ import os from 'os';
+ import { query } from '@anthropic-ai/claude-agent-sdk';
+ import { scrubAgentEnv } from './policy';
+@@ -179,6 +180,8 @@ async function detectClaudeUsage(): Promise<PlanUsage> {
+     const raw = (await Promise.race([read.call(session, { skipBehaviors: true }), timeout])) as Record<string, unknown>;
+     const limits = (raw?.rate_limits ?? null) as Record<string, unknown> | null;
+     const extra = limits?.extra_usage as { is_enabled?: unknown; utilization?: unknown } | undefined;
++    // Claude's servers answered with this account's limits: the sign-in works
++    if (raw?.rate_limits_available === true && limits) clearSignInRejected('claude');
+     return {
+       agent: 'claude',
+       detectedAt,
+@@ -197,12 +200,17 @@ async function detectClaudeUsage(): Promise<PlanUsage> {
+       extraUsage: extra ? { enabled: extra.is_enabled === true, utilization: typeof extra.utilization === 'number' ? extra.utilization : null } : null,
+     };
+   } catch (error) {
+-    return { ...empty, error: error instanceof Error ? error.message : String(error) };
++    const message = error instanceof Error ? error.message : String(error);
++    // This read uses the real sign-in at no cost, so a rejection here means signed out
++    if (SIGN_IN_REJECTED.test(message)) noteSignInRejected('claude', "Claude Code isn't signed in anymore (its sign-in was rejected). Sign in again in More > Agents and models.");
++    return { ...empty, error: message };
+   } finally {
+     abortController.abort();
+   }
+ }
+ 
++const SIGN_IN_REJECTED = /\b401\b|authentication_failed|oauth token has expired|token (has )?expired|invalid (api key|bearer token)|please run \/login|not logged in/i;
++
+ export async function detectUsage(refresh = false): Promise<PlanUsage> {
+   if (!refresh && usageCache && Date.now() - usageCache.at < USAGE_CACHE_MS) return usageCache.value;
+   const value = await detectClaudeUsage();
+diff --git a/lib/workbench/version.ts b/lib/workbench/version.ts
+index c748c9e..7501dd8 100644
+--- a/lib/workbench/version.ts
++++ b/lib/workbench/version.ts
+@@ -1,5 +1,5 @@
+ /** Workbench patch level. The gateway requires this exact value. */
+-export const WORKBENCH_PATCH_LEVEL = 'workbench-6';
++export const WORKBENCH_PATCH_LEVEL = 'workbench-7';
+ 
+ export const WORKBENCH_SAFEGUARDS = [
+   'run-modes:plan-readonly,build',
+@@ -20,4 +20,5 @@ export const WORKBENCH_SAFEGUARDS = [
+   'models:exact-ids',
+   'build:low-memory',
+   'codex:sandbox-check',
++  'signin:rejection-detect',
+ ] as const;
+-- 
+2.43.0
+

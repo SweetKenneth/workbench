@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { navigate } from './ui';
 import { post, put } from '../api';
 import { useWorkspace } from '../store';
 import { Icon } from '../icons';
@@ -127,9 +128,20 @@ export function ModelSheet({ agent, model, effort, text, mode, images, selection
   const chosen = detected.find((item) => item.id === model);
   const efforts = isAuto ? [] : chosen?.efforts?.length ? chosen.efforts : agent === 'claude' ? ['low', 'medium', 'high', 'xhigh', 'max'] : [];
   const codexIn = status?.agents?.codex?.signedIn;
+  const agentStatus = status?.agents?.[agent] as { signedIn?: boolean; error?: string } | undefined;
+  const signedOut = agentStatus?.signedIn === false;
+  // The same model can be stored as "claude-sonnet-5-5" or listed as a family: match by name too
+  const sameModel = (family: { model: string; family: string; name: string }) =>
+    model === family.model || model === family.family || (Boolean(model) && prettyModel(model) === family.name.replace(/^Claude /, ''));
 
   return (
     <div className="model-sheet" role="group" aria-label="Agent and model">
+      {signedOut && (
+        <div className="sheet-alert" role="alert">
+          <span>{agent === 'claude' ? 'Claude Code' : 'Codex'} is signed out{agentStatus?.error && /rejected/.test(agentStatus.error) ? ' (its sign-in was rejected)' : ''}. Runs won't start until you sign in again.</span>
+          <button className="btn small primary" onClick={() => navigate('agents')}>Sign in</button>
+        </div>
+      )}
       <div className="segmented agent-switch" role="radiogroup" aria-label="Agent">
         {(['claude', 'codex'] as Agent[]).map((value) => (
           <button key={value} role="radio" aria-checked={agent === value} className={agent === value ? 'on' : ''} onClick={() => onAgent(value)} disabled={value === 'codex' && !codexIn && agent !== 'codex'}>
@@ -152,7 +164,7 @@ export function ModelSheet({ agent, model, effort, text, mode, images, selection
 
       {agent === 'claude' && families.map((family) => {
         const blocked = familyBlock(family, auto?.extraCredits ?? false);
-        const on = model === family.model || model === family.family;
+        const on = sameModel(family);
         return (
           <button key={family.family} className={`model-option${on ? ' on' : ''}${blocked ? ' blocked' : ''}`} role="radio" aria-checked={on} aria-disabled={Boolean(blocked)} onClick={() => !blocked && onModel(family.model)}>
             <span className="model-radio" aria-hidden="true" />
@@ -172,6 +184,10 @@ export function ModelSheet({ agent, model, effort, text, mode, images, selection
         </button>
       ))}
 
+      {agent === 'codex' && detected.length === 0 && (
+        <p className="small muted sheet-note">{codexIn ? "Codex hasn't listed its models yet, so it uses your account's default model." : 'Sign in to Codex to see its models.'}</p>
+      )}
+
       {agent === 'codex' && detected.map((item) => (
         <button key={item.id} className={`model-option${model === item.id ? ' on' : ''}`} role="radio" aria-checked={model === item.id} onClick={() => onModel(item.id)}>
           <span className="model-radio" aria-hidden="true" />
@@ -179,7 +195,7 @@ export function ModelSheet({ agent, model, effort, text, mode, images, selection
         </button>
       ))}
 
-      {!isAuto && agent === 'claude' && !families.some((family) => family.model === model || family.family === model) && !detected.some((item) => item.id === model) && (
+      {!isAuto && agent === 'claude' && !families.some(sameModel) && !detected.some((item) => item.id === model) && (
         <button className="model-option on" role="radio" aria-checked={true}>
           <span className="model-radio" aria-hidden="true" />
           <span className="model-main"><span className="model-name">{prettyModel(model)}</span><span className="model-blurb">Picked earlier for this project</span></span>

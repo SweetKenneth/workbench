@@ -90,7 +90,7 @@ async function main() {
   await ok('POST', '/api/v1/auth/login', { passphrase: PASS });
   const status = await ok('GET', '/api/v1/system/status');
   assert.equal(status.engine.ok, true);
-  assert.equal(status.engine.patchLevel, 'workbench-6');
+  assert.equal(status.engine.patchLevel, 'workbench-7');
   pass('auth required, wrong passphrase refused, engine patch level verified');
 
   // Import

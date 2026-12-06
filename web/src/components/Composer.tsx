@@ -32,6 +32,19 @@ export function Composer({ mobile, prefill, onSent }: { mobile?: boolean; prefil
   const [picker, setPicker] = useState(false);
   const area = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const root = useRef<HTMLDivElement>(null);
+  // The picker closes like any pop-up: Escape, or a tap anywhere outside the message box
+  useEffect(() => {
+    if (!picker) return;
+    const onKey = (event: globalThis.KeyboardEvent) => { if (event.key === 'Escape') setPicker(false); };
+    const onTap = (event: PointerEvent) => { if (root.current && !root.current.contains(event.target as Node)) setPicker(false); };
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('pointerdown', onTap);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('pointerdown', onTap);
+    };
+  }, [picker]);
 
   useEffect(() => {
     if (!project) return;
@@ -137,7 +150,7 @@ export function Composer({ mobile, prefill, onSent }: { mobile?: boolean; prefil
   if (!project) return null;
 
   return (
-    <div className={`composer ${mode}`}>
+    <div className={`composer ${mode}`} ref={root}>
       {(selection || images.length > 0) && (
         <div className="composer-attachments">
           {selection && (
@@ -169,7 +182,7 @@ export function Composer({ mobile, prefill, onSent }: { mobile?: boolean; prefil
         rows={mobile ? 1 : 3}
         placeholder={mobile
           ? mode === 'plan' ? 'Ask a question or describe a change…' : 'Describe what to build…'
-          : mode === 'plan' ? 'Describe what you want. The agent will read the code and propose a plan.' : 'Describe the change to build on the working branch.'}
+          : mode === 'plan' ? 'Describe what you want. The agent will read the code and propose a plan.' : 'Describe the change to build.'}
         aria-label="Prompt"
         enterKeyHint="enter"
       />

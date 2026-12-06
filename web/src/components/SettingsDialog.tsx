@@ -73,6 +73,7 @@ export function Agents() {
             <div className="setting-head">
               <strong>{agent === 'claude' ? 'Claude Code' : 'Codex'}</strong>
               <span className={`pill ${auth.signedIn ? 'ok' : 'bad'}`}>{auth.signedIn ? `Signed in${auth.detail ? `: ${auth.detail}` : ''}` : 'Signed out'}</span>
+              {!auth.signedIn && auth.error && <span className="small bad agent-reason">{auth.error}</span>}
             </div>
             <p className="muted small">{cli[agent]?.installed ? `Installed: ${cli[agent].version}` : `Not installed on the dev machine. Install with npm install -g ${agent === 'claude' ? '@anthropic-ai/claude-code' : '@openai/codex'}.`}</p>
             <p className="muted small">

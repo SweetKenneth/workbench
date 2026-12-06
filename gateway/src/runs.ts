@@ -283,7 +283,7 @@ function onEngineEvent(projectId: string, event: EngineEvent) {
   if (event.type === 'error') {
     run.errors.push(String(event.error ?? 'Agent error'));
   } else if (event.type === 'message' && data.messageType === 'error') {
-    run.errors.push(String(data.content ?? 'Agent error').slice(0, 2000));
+    addError(run, String(data.content ?? 'Agent error').slice(0, 2000));
   } else if (event.type === 'status') {
     const status = String(data.status ?? '');
     const metadata = (data.metadata ?? {}) as Record<string, unknown>;
@@ -293,16 +293,24 @@ function onEngineEvent(projectId: string, event: EngineEvent) {
       run.planVerified = false;
       run.errors.push('Plan run changed files.');
     }
-    if (status === 'error') run.errors.push(String(data.message ?? 'Agent error'));
+    if (status === 'error') addError(run, String(data.message ?? 'Agent error'));
     if (status === 'rate_limit') learnFromRateLimit(metadata);
+    if (status === 'retrying') emit(run.projectId, 'run.notice', { runId: run.id, text: String(data.message ?? 'Claude is retrying') });
     if (status === 'completed') {
       const message = String(data.message ?? '');
-      if (/fail|error|terminated/i.test(message) && !/stopped/i.test(message)) run.errors.push(message);
+      if (/fail|error|terminated/i.test(message) && !/stopped/i.test(message)) addError(run, message);
       const stopped = /stopped/i.test(message);
       // The checkpoint and plan checks publish just before completion; give stragglers a moment
       setTimeout(() => void finish(run, stopped ? 'stopped' : run.errors.length ? 'failed' : 'succeeded'), 800);
     }
   }
+}
+
+/** One error, said once: the engine reports the same failure as a message, a status and in its completion */
+function addError(run: RunRecord, text: string) {
+  const clean = text.replace(/^Claude Code failed:\s*/i, '').trim();
+  if (!clean || run.errors.some((existing) => existing.includes(clean) || clean.includes(existing))) return;
+  run.errors.push(clean);
 }
 
 async function finish(run: RunRecord, status: RunRecord['status']) {

@@ -827,3 +827,37 @@ body:has(.music-dock) .home-head, body:has(.music-dock) .chat-head, body:has(.mu
 }
 .project-row .project-meta .bad, .project-row.on .project-meta { color: var(--ink) !important; }
 .screen-body .codeview { height: calc(100% - 16px); box-sizing: border-box; }
+/* Waiting for the tap iPhone requires before sound: say so instead of failing quietly */
+.vinyl.waiting { animation: wait-pulse 1.6s ease-in-out infinite; }
+.vinyl-hint {
+  position: absolute;
+  right: -4px;
+  top: 54px;
+  white-space: nowrap;
+  padding: 4px 10px;
+  font-weight: 800;
+  font-size: 13px;
+  color: var(--ink);
+  background: var(--pop-yellow);
+  border: 2px solid var(--ink);
+  border-radius: 999px;
+  box-shadow: 2px 2px 0 var(--ink);
+  animation: fade-up 0.3s ease both;
+}
+@keyframes wait-pulse { 0%, 100% { box-shadow: 3px 3px 0 var(--ink), 0 0 0 0 rgba(255, 210, 63, 0.9); } 50% { box-shadow: 3px 3px 0 var(--ink), 0 0 0 9px rgba(255, 210, 63, 0); } }
+@media (prefers-reduced-motion: reduce) { .vinyl.waiting { animation: none; } }
+
+/* Model picker: signed-out notice and empty-list note */
+.sheet-alert {
+  display: flex; align-items: center; gap: 10px; padding: 10px 12px; margin-bottom: 8px;
+  background: #ffd6dc; color: var(--ink); border: 2px solid var(--ink); border-radius: 12px; font-weight: 600; font-size: 13.5px; line-height: 1.35;
+}
+.sheet-alert span { flex: 1; }
+.sheet-alert .btn { flex-shrink: 0; }
+.sheet-note { padding: 6px 4px; }
+.composer-warning { color: var(--bad) !important; background: #ffe3e7 !important; border: 2px solid var(--ink); border-radius: 10px; padding: 6px 10px; font-weight: 600; }
+.agent-reason { display: block; margin-top: 6px; }
+/* Phone: notifications drop in from the top, clear of the message box and tabs */
+@media (max-width: 820px) {
+  .toasts { top: calc(env(safe-area-inset-top) + 72px); bottom: auto; left: 12px; right: 12px; width: auto; }
+}

@@ -5,7 +5,7 @@ import { Icon } from '../icons';
 import type { Agent, AgentModels, ChatMessage, Run } from '../types';
 import { Markdown } from './Markdown';
 import { Composer, EFFORT_LABEL } from './Composer';
-import { CopyButton, Empty, timeAgo } from './ui';
+import { CopyButton, Empty, isAccountProblem, navigate, timeAgo } from './ui';
 import { SyncBanner } from './Sync';
 import { Avatar, Mascot } from './Brand';
 import { activity, EMOTE, isStep, kindOf, phasesFor, workSentence } from './activity';
@@ -249,7 +249,7 @@ export function Chat({ mobile, onToggleSidebar, onShowTab, prefill: incoming }: 
             </p>
             <div className="intro-modes">
               <p><strong>🧭 Plan</strong> reads the code and suggests what to change. Nothing gets touched.</p>
-              <p><strong>🔨 Build</strong> makes the change on your working branch, ready to preview.</p>
+              <p><strong>🔨 Build</strong> makes the change, ready to preview, then Send puts it on GitHub.</p>
             </div>
             <div className="suggestions">
               {[
@@ -306,7 +306,7 @@ export function Chat({ mobile, onToggleSidebar, onShowTab, prefill: incoming }: 
               )}
               {isPlan && (
                 <div className="quick-replies">
-                  <span className="quick-hint">Builds on {git?.branch ?? 'the working branch'}</span>
+                  <span className="quick-hint">{git?.mode === 'branch' ? `Builds on ${git?.branch ?? 'the working branch'}` : 'Builds it, ready to send'}</span>
                   <button className="quick-reply go" onClick={() => void quickSend('Implement the approved plan from your previous message. Follow it step by step and keep changes focused.', 'build')}>
                     🔨 Yes, build it <Icon name="chevron" size={14} />
                   </button>
@@ -325,11 +325,15 @@ export function Chat({ mobile, onToggleSidebar, onShowTab, prefill: incoming }: 
                     <span className="note-icon" aria-hidden="true">{isError ? '⚠️' : 'ℹ️'}</span>
                     <div className="note-body">
                       <Markdown text={note.content} />
-                      {isError && (
+                      {isError && (isAccountProblem(note.content) ? (
+                        <button className="btn small primary" onClick={() => navigate('agents')}>
+                          <Icon name="lock" size={14} /> Sign in
+                        </button>
+                      ) : (
                         <button className="btn small" onClick={() => setPrefill({ text: `Fix this error:\n\n${note.content.slice(0, 3000)}`, mode: 'build', nonce: Date.now() })}>
                           <Icon name="wrench" size={14} /> Fix with AI
                         </button>
-                      )}
+                      ))}
                     </div>
                   </div>
                 );

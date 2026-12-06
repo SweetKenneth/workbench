@@ -204,7 +204,7 @@ export function Database() {
       )}
 
       <section className="ship-step muted small">
-        <p>After the data is in, switch the app over in Build mode on a working branch, for example: “Point the Supabase client at the new project using env variables.” Storage files and edge function secrets are moved separately.</p>
+        <p>After the data is in, switch the app over in Build mode, for example: “Point the Supabase client at the new project using env variables.” Storage files and edge function secrets are moved separately.</p>
         <p>Tools on the dev machine: pg_restore {info.tools.pg_restore ? 'found' : 'missing'}, psql {info.tools.psql ? 'found' : 'missing'}, unzip {info.tools.unzip ? 'found' : 'missing'}.</p>
       </section>
       {element}

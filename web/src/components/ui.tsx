@@ -368,3 +368,7 @@ export class ScreenBoundary extends Component<{ resetKey: string; children: Reac
 export function navigate(screen: string) {
   window.dispatchEvent(new CustomEvent('wb:navigate', { detail: screen }));
 }
+
+/** A failure the agent can't fix by editing code: the owner has to sign in or fix the account */
+export const isAccountProblem = (text: string | null | undefined) =>
+  /isn't signed in anymore|is signed out|sign in again|account is on hold|needs verifying|billing fix|credentials were refused|not logged in|please run \/login/i.test(text ?? '');
