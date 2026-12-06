@@ -58,11 +58,55 @@ async function cloudflare(pathname: string, token: string, init: { method?: stri
   return { status: res.status, ok: res.ok, json };
 }
 
+function cloudflareReason(json: any, status: number): string {
+  return String(json?.errors?.[0]?.message ?? json?.error ?? `HTTP ${status}`).replace(/\s+/g, ' ').slice(0, 160);
+}
+
 function cloudflareMessage(json: any, status: number): string {
-  const raw = String(json?.errors?.[0]?.message ?? json?.error ?? `Cloudflare answered ${status}`).slice(0, 300);
-  if (status === 401 || status === 403 || /auth|token|permission/i.test(raw)) return 'Cloudflare refused the token. It needs the "Workers AI: Read" and "Workers AI: Edit" permissions for this account.';
+  const raw = cloudflareReason(json, status);
+  if (status === 401 || status === 403 || /auth|token|permission/i.test(raw)) return `Cloudflare refused the token (it said: ${raw}). It needs the "Workers AI: Read" and "Workers AI: Edit" permissions for this account.`;
   if (status === 429 || /neuron|daily|limit|quota|exceeded/i.test(raw)) return 'Today’s free Cloudflare allowance is used up. It resets at midnight UTC (6pm in Abilene during standard time).';
-  return raw;
+  return `Cloudflare said: ${raw}`;
+}
+
+const INVISIBLE = /[\u200B-\u200D\u2060\uFEFF]/g;
+
+/** Finds the Account ID in what was pasted: the bare code, or a dashboard link that contains it */
+export function pickAccountId(input: unknown): string {
+  const text = String(input ?? '').replace(INVISIBLE, '').trim().toLowerCase();
+  if (ACCOUNT.test(text)) return text;
+  const found = text.match(/(?:^|[^a-f0-9])([a-f0-9]{32})(?![a-f0-9])/);
+  if (found) return found[1];
+  if (!text) throw new HttpError(400, 'Paste your Cloudflare Account ID.', 'invalid');
+  throw new HttpError(400, `The Account ID is a 32-character code of numbers and the letters a to f. What was pasted is ${text.length} characters${/[g-z]/.test(text) ? ' and has other letters in it' : ''}. Find it on the Workers AI page or the right side of your account home.`, 'invalid');
+}
+
+/**
+ * Finds the API token in what was pasted. People often copy the whole test command Cloudflare
+ * shows after creating a token, or pick up a space or invisible character, so the token is pulled
+ * out of the text instead of refusing it. Every refusal says what was wrong without echoing it.
+ */
+export function pickCloudflareToken(input: unknown): string {
+  const text = String(input ?? '').replace(INVISIBLE, '').trim();
+  if (!text) throw new HttpError(400, 'Paste the API token.', 'invalid');
+  const scannable = text.match(/\bcf(ut|at|k|oat|ast)_[A-Za-z0-9_-]{30,}/);
+  if (scannable) {
+    if (scannable[1] === 'k') throw new HttpError(400, 'That is your Global API Key (it starts with cfk_), which can do everything on your account. Make an API token instead: My Profile, API Tokens, Create Token, Workers AI template. It starts with cfut_.', 'invalid');
+    if (scannable[1] === 'ast' || scannable[1] === 'oat') throw new HttpError(400, 'That is a different kind of Cloudflare key. Make an API token: My Profile, API Tokens, Create Token, Workers AI template. It starts with cfut_.', 'invalid');
+    return scannable[0];
+  }
+  const bearer = text.match(/Bearer\s+([A-Za-z0-9_-]{20,})/i);
+  if (bearer) return bearer[1];
+  if (/^[A-Za-z0-9_-]{20,200}$/.test(text)) {
+    if (/^[a-f0-9]{32}$/i.test(text)) throw new HttpError(400, 'That looks like an ID (32 letters and numbers), not the token. After you create the token, Cloudflare shows it once with a Copy button. Copy that one. It starts with cfut_.', 'invalid');
+    if (/^[a-f0-9]{37}$/i.test(text)) throw new HttpError(400, 'That looks like your Global API Key, which can do everything on your account. Make an API token instead: My Profile, API Tokens, Create Token, Workers AI template.', 'invalid');
+    return text;
+  }
+  const words = text.split(/\s+/).filter((word) => /^[A-Za-z0-9_-]{30,200}$/.test(word));
+  if (words.length === 1) return words[0];
+  if (text.length < 20) throw new HttpError(400, `That is only ${text.length} characters. A Cloudflare API token is about 40 to 55, so part of it may be missing. Copy it again with the Copy button.`, 'invalid');
+  if (text.length > 200) throw new HttpError(400, `That is ${text.length} characters, much longer than a token (about 40 to 55). Copy only the token itself, not the page or the test command.`, 'invalid');
+  throw new HttpError(400, 'That has spaces or symbols a token never has, so more than the token was copied. Copy only the token. New tokens start with cfut_.', 'invalid');
 }
 
 /** Saves the connection after checking the token can reach Workers AI on that account */
@@ -75,12 +119,29 @@ export async function connectCloudflare(accountId: unknown, token: unknown): Pro
     audit({ action: 'settings.cloudflare.disconnect', outcome: 'ok' });
     return cloudflareStatus();
   }
-  const account = String(accountId ?? '').trim().toLowerCase();
-  const secret = String(token ?? '').trim();
-  if (!ACCOUNT.test(account)) throw new HttpError(400, 'The account ID is the 32-character code on your Cloudflare dashboard (Workers AI page, or the right side of the account home).', 'invalid');
-  if (secret.length < 20 || secret.length > 200 || /\s/.test(secret)) throw new HttpError(400, 'That does not look like a Cloudflare API token.', 'invalid');
+  const account = pickAccountId(accountId);
+  const secret = pickCloudflareToken(token);
   const check = await cloudflare(`/accounts/${account}/ai/models/search?per_page=1`, secret);
-  if (!check.ok || check.json?.success === false) throw new HttpError(400, cloudflareMessage(check.json, check.status), 'cloudflare_refused');
+  if (!check.ok || check.json?.success === false) {
+    audit({ action: 'settings.cloudflare.connect', outcome: 'failed', detail: { status: check.status, reason: cloudflareReason(check.json, check.status) } });
+    if (check.status === 401 || check.status === 403 || /auth/i.test(cloudflareReason(check.json, check.status))) {
+      // Tell apart a token Cloudflare doesn't know from one that can't reach this account's Workers AI
+      const verify = await cloudflare(secret.startsWith('cfat_') ? `/accounts/${account}/tokens/verify` : '/user/tokens/verify', secret).catch(() => null);
+      if (verify && (verify.status === 401 || verify.json?.success === false)) {
+        throw new HttpError(400, `Cloudflare doesn't recognize this token (it said: ${cloudflareReason(verify.json, verify.status)}). It may have been deleted or rolled, or only part of it was copied. Create a new one and copy it with the Copy button.`, 'cloudflare_refused');
+      }
+      if (verify?.ok && verify.json?.result?.status && verify.json.result.status !== 'active') {
+        throw new HttpError(400, `The token is ${verify.json.result.status} on Cloudflare. Turn it back on, or create a new one.`, 'cloudflare_refused');
+      }
+      if (verify?.ok) {
+        throw new HttpError(400, `The token works, but it can't use Workers AI on account ${account.slice(0, 4)}…${account.slice(-4)}. Either the Account ID is from a different account, or the token is missing the "Workers AI: Read" and "Workers AI: Edit" permissions. The Workers AI template sets both.`, 'cloudflare_refused');
+      }
+    }
+    if (check.status === 404 || /account|identifier/i.test(cloudflareReason(check.json, check.status))) {
+      throw new HttpError(400, `Cloudflare couldn't find that account (it said: ${cloudflareReason(check.json, check.status)}). Check the Account ID.`, 'cloudflare_refused');
+    }
+    throw new HttpError(400, cloudflareMessage(check.json, check.status), 'cloudflare_refused');
+  }
   setSecret('cloudflare.token', secret);
   const all = readJsonFile<Record<string, string>>(settingsFile(), {});
   all['cloudflare.account'] = account;

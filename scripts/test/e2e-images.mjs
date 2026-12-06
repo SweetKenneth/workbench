@@ -18,6 +18,7 @@ const P = process.argv[2] || 'demo-app-9a982e';
 const PROJECTS = process.env.WB_PROJECTS || '/tmp/wbtest/projects';
 const ACCOUNT = '0123456789abcdef0123456789abcdef';
 const TOKEN = 'cf-test-token-0123456789abcdefghij';
+const NOPERM = `cfut_${'a1B2c3D4e5'.repeat(4)}9f8e7d6c`; // a real-looking token without Workers AI
 const SAMPLE = fs.readFileSync(path.join(here, 'fixtures/studio-sample.jpg'));
 const seen = [];
 
@@ -26,6 +27,8 @@ const stand = http.createServer((req, res) => {
   req.on('data', (chunk) => { body += chunk; });
   req.on('end', () => {
     const json = (status, value) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(value));
+    if (req.url === '/user/tokens/verify' && [TOKEN, NOPERM].some((t) => req.headers.authorization === `Bearer ${t}`)) return json(200, { success: true, result: { id: 'tok', status: 'active' } });
+    if (req.headers.authorization === `Bearer ${NOPERM}`) return json(403, { success: false, errors: [{ code: 10000, message: 'Authentication error' }] });
     if (req.headers.authorization !== `Bearer ${TOKEN}`) return json(401, { success: false, errors: [{ code: 10000, message: 'Authentication error' }] });
     if (req.url === `/accounts/${ACCOUNT}/ai/models/search?per_page=1`) return json(200, { success: true, result: [{ name: '@cf/black-forest-labs/flux-1-schnell' }] });
     if (req.method === 'POST' && req.url === `/accounts/${ACCOUNT}/ai/run/@cf/black-forest-labs/flux-1-schnell`) {
@@ -59,9 +62,27 @@ try {
 
   const wrong = await api('PUT', '/api/v1/settings/connections/cloudflare', { accountId: ACCOUNT, token: 'cf-wrong-token-0123456789abcdefghij' });
   assert.equal(wrong.status, 400);
-  assert.match(wrong.body.error, /refused the token/);
-  assert.equal((await api('PUT', '/api/v1/settings/connections/cloudflare', { accountId: 'nope', token: TOKEN })).status, 400);
-  const ok = await api('PUT', '/api/v1/settings/connections/cloudflare', { accountId: ACCOUNT, token: TOKEN });
+  assert.match(wrong.body.error, /doesn't recognize this token \(it said: Authentication error\)/);
+  const badAccount = await api('PUT', '/api/v1/settings/connections/cloudflare', { accountId: 'nope', token: TOKEN });
+  assert.equal(badAccount.status, 400);
+  assert.match(badAccount.body.error, /32-character code.*4 characters/);
+  const connect = (accountId, token) => api('PUT', '/api/v1/settings/connections/cloudflare', { accountId, token });
+  const noPerm = await connect(ACCOUNT, NOPERM);
+  assert.match(noPerm.body.error, /token works, but it can't use Workers AI on account 0123…cdef/);
+  const GLOBAL = `cfk_${'x'.repeat(40)}abcd1234`;
+  const globalKey = await connect(ACCOUNT, GLOBAL);
+  assert.match(globalKey.body.error, /Global API Key/);
+  const anId = await connect(ACCOUNT, 'fedcba9876543210fedcba9876543210');
+  assert.match(anId.body.error, /looks like an ID/);
+  const junk = await connect(ACCOUNT, 'my token is here please');
+  assert.match(junk.body.error, /more than the token was copied/);
+  for (const body of [wrong, badAccount, noPerm, globalKey, anId, junk]) assert.ok(!JSON.stringify(body.body).includes(GLOBAL) && !JSON.stringify(body.body).includes('fedcba9876543210fedcba') && !JSON.stringify(body.body).includes(NOPERM), 'refusals never echo the token');
+  pass('connect: each paste mistake gets its own plain message, and none echo the token');
+
+  // The whole test command Cloudflare shows after creating a token, pasted with an invisible
+  // character, and the Account ID taken from a dashboard link
+  const pasted = `curl "https://api.cloudflare.com/client/v4/user/tokens/verify" \\\n     -H "Authorization: Bearer ${TOKEN}\u200B"`;
+  const ok = await connect(`https://dash.cloudflare.com/${ACCOUNT}/ai/workers-ai`, pasted);
   assert.equal(ok.status, 200);
   assert.equal(ok.body.set, true);
   const status = await api('GET', '/api/v1/system/status');

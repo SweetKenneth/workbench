@@ -861,3 +861,35 @@ body:has(.music-dock) .home-head, body:has(.music-dock) .chat-head, body:has(.mu
 @media (max-width: 820px) {
   .toasts { top: calc(env(safe-area-inset-top) + 72px); bottom: auto; left: 12px; right: 12px; width: auto; }
 }
+
+/* Readable messages: dark ink on the pastel cards and notes, never the old dark-theme pinks */
+.toast, .toast.error, .toast.success { color: var(--ink) !important; font-weight: 600; font-size: 14px; line-height: 1.4; }
+.toast.error { border: 2px solid var(--ink) !important; border-left: 8px solid #e0284f !important; }
+.toast.success { border: 2px solid var(--ink) !important; border-left: 8px solid #1f9d6a !important; }
+.form-error { color: #8a0f2a !important; background: #ffe3e7; border: 2px solid var(--ink); border-left: 8px solid #e0284f; border-radius: 10px; padding: 10px 12px; font-size: 14px; line-height: 1.45; margin-top: 4px; overflow-wrap: anywhere; }
+.form-error strong { color: #8a0f2a; }
+.input-with-btn { display: flex; gap: 8px; align-items: stretch; }
+.input-with-btn input { flex: 1; min-width: 0; }
+.input-with-btn .btn { flex: none; }
+
+/* Contrast pass: every message, status and label meets 4.5:1 on the light cards.
+   The old dark theme's light pinks are replaced with a deep red; the dark terminal keeps its own. */
+:root { --bad: #b3122e; --ok: #0b6e4f; --text-3: #5e5145; }
+.btn.danger-outline, .btn.stop, .form-error, .pill.bad, .badge.bad, .branch-chip.protected, .note.error,
+.run-summary.bad .summary-line, .summary-checks.bad, .summary-error, .preview-error, .check-head.bad, .job-title.failed,
+.state.s-error, .state.s-canceled, .inspection.bad, .verify-list li.bad, .audit-list li.denied, .audit-list li.failed,
+.last-plate.bad .plate-title, .status-chip.bad, .model-option.blocked .model-blurb, .family-row.blocked .model-blurb,
+.small.bad, .bad-text { color: #a5102b !important; }
+.note.error { background: #ffe3e7 !important; border: 2px solid var(--ink) !important; border-left: 8px solid #e0284f !important; }
+.preview-error { background: #ffe3e7 !important; font-size: 13.5px; }
+.auto-chip { color: #7a1a8c !important; background: #f6dcff !important; }
+.mode-tag.plan { color: #8f4300; }
+.msg-foot .mode-tag.plan { color: var(--on-sky); }
+.copies-chip { background: var(--ink) !important; color: var(--pop-yellow) !important; font-weight: 600; }
+.file-status.s-A, .plus { color: #0b6e4f !important; }
+.minus, .file-status.s-D { color: #a5102b !important; }
+.btn.primary, .btn.send.build, .command-send, .btn.send.round, .login-go { background: #dc2540 !important; }
+.btn.primary:hover:not(:disabled), .btn.send.build:hover:not(:disabled) { background: #c81d37 !important; }
+.plate-count { background: #dc2540 !important; }
+.file-status.s-M { color: #8f4300 !important; }
+.file-status.s-A, .plus { color: #07583f !important; }

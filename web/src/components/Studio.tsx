@@ -193,10 +193,12 @@ function ImageSheet({ image, projectId, agentBusy, onClose, onChanged, onDeleted
 }
 
 function ConnectCloudflare({ onConnected }: { onConnected: () => Promise<void> }) {
-  const { notify } = useWorkspace();
+  const { notify } = useWorkspace(); // success toast
   const [account, setAccount] = useState('');
   const [token, setToken] = useState('');
   const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState('');
+  const [reveal, setReveal] = useState(false);
   return (
     <div className="studio">
       <section className="setting-card studio-connect">
@@ -210,27 +212,34 @@ function ConnectCloudflare({ onConnected }: { onConnected: () => Promise<void> }
         <ol className="fs-steps">
           <li><strong>Make a free account</strong><p className="small">Sign up at dash.cloudflare.com.</p></li>
           <li><strong>Copy your Account ID</strong><p className="small">In the dashboard, open AI, then Workers AI. The 32-character Account ID is shown there (also on the account home page).</p></li>
-          <li><strong>Make an API token</strong><p className="small">Profile, API Tokens, Create Token, then the Workers AI template. Create it and copy it.</p></li>
+          <li><strong>Make an API token</strong><p className="small">My Profile, API Tokens, Create Token, then the Workers AI template. After you create it, Cloudflare shows the token once with a Copy button. It starts with cfut_. If you copy the test command under it instead, that's fine too, the token is picked out of it.</p></li>
         </ol>
         <form
           className="form-grid"
           onSubmit={async (event) => {
             event.preventDefault();
             setBusy(true);
+            setProblem('');
             try {
               await put('/api/v1/settings/connections/cloudflare', { accountId: account.trim(), token: token.trim() });
               notify('Cloudflare connected. Time to make something.', 'success');
               setToken('');
               await onConnected();
             } catch (error) {
-              notify((error as Error).message, 'error');
+              setProblem((error as Error).message || 'Connecting failed for an unknown reason.');
             } finally {
               setBusy(false);
             }
           }}
         >
-          <label className="field"><span>Account ID</span><input value={account} onChange={(e) => setAccount(e.target.value)} autoCapitalize="off" autoCorrect="off" spellCheck={false} placeholder="32 letters and numbers" /></label>
-          <label className="field"><span>API token</span><input type="password" value={token} onChange={(e) => setToken(e.target.value)} autoComplete="off" placeholder="Paste the token" /></label>
+          <label className="field"><span>Account ID</span><input value={account} onChange={(e) => { setAccount(e.target.value); setProblem(''); }} autoCapitalize="off" autoCorrect="off" spellCheck={false} placeholder="32 letters and numbers" /></label>
+          <label className="field"><span>API token</span>
+            <span className="input-with-btn">
+              <input type={reveal ? 'text' : 'password'} value={token} onChange={(e) => { setToken(e.target.value); setProblem(''); }} autoComplete="off" autoCapitalize="off" autoCorrect="off" spellCheck={false} placeholder="Paste the token" />
+              <button type="button" className="btn ghost small" onClick={() => setReveal(!reveal)} aria-pressed={reveal}>{reveal ? 'Hide' : 'Show'}</button>
+            </span>
+          </label>
+          {problem && <div className="form-error" role="alert"><strong>Couldn't connect.</strong> {problem}</div>}
           <div className="row-actions"><button className="btn primary" type="submit" disabled={busy || !account.trim() || !token.trim()}>{busy ? 'Checking…' : 'Connect Cloudflare'}</button></div>
           <p className="muted small">The token is checked with Cloudflare, then stored encrypted on your server. It never comes back to this phone.</p>
         </form>
