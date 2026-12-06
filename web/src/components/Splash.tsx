@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getTheme } from '../theme';
+import { AiHead } from './AiHead';
 
 /* Kenneth's opening: an 8 second pop-art dream. Dusk desert sky, a halftone sun, paint melting
    down from the top, a POW burst with KESJr, the mascot rising out of the horizon to say hello,
@@ -41,21 +42,21 @@ export function shouldShowSplash(): boolean {
 const TITLE = 'COMMAND HANDLER';
 
 export function Splash({ onDone }: { onDone: () => void }) {
-  return getTheme() === 'dot' ? <DotSplash onDone={onDone} /> : <PopSplash onDone={onDone} />;
+  return getTheme() === 'dot' ? <TakeoverSplash onDone={onDone} /> : <PopSplash onDone={onDone} />;
 }
 
-/* The dot-matrix opening: a sheet feeds down out of the printer and prints itself: the job
-   header, COMMAND HANDLER in 9-pin letters, a checklist that ticks off, a block progress bar,
-   then Kenneth's neon signature under a crown. The checklist names printer steps, not system
-   checks, because it plays before sign-in and claims nothing it hasn't tested. */
-const CHECKS: Array<{ label: string; state: string; at: number }> = [
-  { label: 'PAPER LOADED', state: 'OK', at: 1500 },
-  { label: 'RIBBON INKED', state: 'OK', at: 2400 },
-  { label: 'PRINT HEAD ALIGNED', state: 'OK', at: 3300 },
-  { label: 'LOADING WORKSPACE', state: 'READY', at: 6400 },
+/* The takeover opening: the screen powers on, a transmission cuts in, and a sheet feeds up out of
+   the printer. The machine prints its own face in dots, comes alive, stutters a hello, ticks off
+   what it has seized, then hands control back. Nothing on it claims a system check it hasn't run:
+   it plays before sign-in. */
+const SEIZED: Array<{ label: string; value: string; tone: 'm' | 'c' | 'y' | 'g'; at: number }> = [
+  { label: 'PRINTER', value: 'SEIZED', tone: 'm', at: 5400 },
+  { label: 'SCANLINES', value: 'ON', tone: 'c', at: 5800 },
+  { label: 'NEON INK', value: 'LOADED', tone: 'y', at: 6200 },
+  { label: 'CONTROL', value: 'YOURS', tone: 'g', at: 6900 },
 ];
 
-function DotSplash({ onDone }: { onDone: () => void }) {
+function TakeoverSplash({ onDone }: { onDone: () => void }) {
   const [leaving, setLeaving] = useState(false);
   const [elapsed, setElapsed] = useState(0);
   const finished = useRef(false);
@@ -65,13 +66,13 @@ function DotSplash({ onDone }: { onDone: () => void }) {
     if (finished.current) return;
     finished.current = true;
     setLeaving(true);
-    window.setTimeout(onDone, 450);
+    window.setTimeout(onDone, 480);
   }, [onDone]);
 
   useEffect(() => {
     const started = performance.now();
-    const tick = window.setInterval(() => setElapsed(reduced ? LENGTH_MS : performance.now() - started), 120);
-    const timer = window.setTimeout(finish, reduced ? 2500 : LENGTH_MS - 450);
+    const tick = window.setInterval(() => setElapsed(reduced ? LENGTH_MS : performance.now() - started), 150);
+    const timer = window.setTimeout(finish, reduced ? 2500 : LENGTH_MS - 480);
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape' || event.key === 'Enter' || event.key === ' ') finish();
     };
@@ -83,56 +84,49 @@ function DotSplash({ onDone }: { onDone: () => void }) {
     };
   }, [finish, reduced]);
 
-  const pct = Math.min(100, Math.round((Math.max(0, elapsed - 1100) / 5600) * 100));
-  const blocks = Math.round(pct / 5);
-  const done = pct >= 100;
   const meta = [
-    ['COMMAND HANDLER v22.1', 'KENNETH E. SWEET JR.'],
-    ['PRINT JOB: WORKSPACE.md', 'KESJR.COM | ABILENE, TX'],
+    ['PRINT JOB: TAKEOVER.EXE', 'KESJR.COM'],
     ['MODE: DOT-MATRIX 9PIN >>>>', 'P.001/001'],
+    ['SOURCE: UNKNOWN', 'ABILENE, TX'],
   ];
+  const talking = elapsed > 3500 && elapsed < 5800;
 
   return (
-    <div className={`dm-splash${leaving ? ' leaving' : ''}`} onClick={finish} role="button" tabIndex={0} aria-label="Command Handler is starting. Tap to skip.">
-      <div className="dm-sheet">
-        <div className="dm-meta" aria-hidden="true">
+    <div className={`tk-splash${leaving ? ' leaving' : ''}`} onClick={finish} role="button" tabIndex={0} aria-label="Command Handler is starting. Tap to skip.">
+      <div className="tk-floor" aria-hidden="true" />
+      <p className="tk-signal" aria-hidden="true">SIGNAL INTERRUPTED // INCOMING</p>
+      <div className="tk-sheet">
+        <div className="tk-meta" aria-hidden="true">
           {meta.flat().map((text, index) => (
-            <span key={text} className="dm-line" style={{ animationDelay: `${900 + Math.floor(index / 2) * 260}ms` }}>{text}</span>
+            <span key={text} className="tk-type" style={{ animationDelay: `${1900 + Math.floor(index / 2) * 220}ms` }}>{text}</span>
           ))}
         </div>
-        <div className="dm-brand">
-          <h1 aria-label="Command Handler">
-            <span style={{ animationDelay: '1700ms' }} aria-hidden="true">COMMAND</span>
-            <span style={{ animationDelay: '2500ms' }} aria-hidden="true">HANDLER<sup>™</sup></span>
-          </h1>
-          <p className="dm-line" style={{ animationDelay: '3300ms' }}>SOFTWARE ENGINEERING CONTROL SYSTEM</p>
+        <div className="tk-face" aria-hidden="true">
+          <AiHead mood={elapsed > 6900 ? 'done' : 'working'} size="lg" className={talking ? 'talking' : ''} />
         </div>
-        <div className="dm-portrait" aria-hidden="true"><img src="/brand/mascot.webp" alt="" /></div>
-        <div className={`dm-status${done ? ' done' : ''}`} aria-live="polite">{done ? 'READY' : 'INITIALIZING...'}</div>
-        <ul className="dm-checks" aria-hidden="true">
-          {CHECKS.map((check) => (
-            <li key={check.label} className={elapsed >= check.at ? 'on' : ''}>
-              <span className="dm-box" />
-              <span className="dm-leader">{check.label}</span>
-              <span className="dm-state">{elapsed >= check.at ? check.state : '...'}</span>
+        <p className="tk-say" aria-live="polite">
+          <span className="s1">H-h-hello, K-K-Kenneth.</span>
+          <span className="s2">I&apos;ve t-t-taken over the printer.</span>
+        </p>
+        <ul className="tk-checks" aria-hidden="true">
+          {SEIZED.map((row) => (
+            <li key={row.label} className={elapsed >= row.at ? 'on' : ''}>
+              <span className="lead">{row.label}</span>
+              <span className={`val ${row.tone}`}>{elapsed >= row.at ? row.value : '...'}</span>
             </li>
           ))}
         </ul>
-        <div className="dm-bar" aria-hidden="true">
-          <div className="dm-blocks">{Array.from({ length: 20 }, (_, index) => <i key={index} className={index < blocks ? 'on' : ''} />)}</div>
-          <span className="dm-pct">{pct}%</span>
+        <div className="tk-brand">
+          <span className="wordmark-dm lg" aria-label="Command Handler"><span aria-hidden="true">COMMAND</span><i aria-hidden="true">//</i><span aria-hidden="true">HANDLER</span></span>
+          <span className="tk-sig">Kenneth E. Sweet Jr</span>
         </div>
-        <div className="dm-sign">
-          <svg className="dm-crown" viewBox="0 0 34 22" aria-hidden="true"><path d="M2 20 L4 6 L11 13 L17 2 L23 13 L30 6 L32 20 Z" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinejoin="round" /></svg>
-          <span className="dm-script">Kenneth E. Sweet Jr</span>
-          <small>A KESJR COLLECTIVE PROJECT</small>
-        </div>
-        <div className="dm-foot">
-          <span className="dm-barcode" aria-hidden="true" />
-          <span className="dm-skip">TAP TO SKIP</span>
-          <span aria-hidden="true">KESJR.COM</span>
+        <div className="tk-foot">
+          <span className="tk-barcode" aria-hidden="true" />
+          <span className="tk-skip">TAP TO SKIP</span>
+          <span aria-hidden="true">v22.1</span>
         </div>
       </div>
+      <div className="tk-power" aria-hidden="true" />
     </div>
   );
 }

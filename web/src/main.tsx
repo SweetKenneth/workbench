@@ -21,10 +21,12 @@ import '@fontsource/ibm-plex-mono/latin-600.css';
 import '@fontsource/ibm-plex-mono/latin-700.css';
 import '@fontsource/yellowtail/latin-400.css';
 import './styles.css';
-import './theme-pop.css';
-import './theme-dot.css';
-import { applyTheme, getTheme } from './theme';
+import './components.css';
+import popCss from './theme-pop.css?inline';
+import dotCss from './theme-dot.css?inline';
+import { applyTheme, getTheme, registerThemeCss } from './theme';
 
+registerThemeCss({ pop: popCss, dot: dotCss });
 applyTheme(getTheme());
 
 function App() {
