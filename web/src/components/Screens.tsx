@@ -1,9 +1,9 @@
 // Phone screens around the existing panels: Build (checks at a glance), More (everything else),
 // Projects, and the header every sub-screen shares.
-import { useMemo, useState, type ReactNode } from 'react';
+import { useMemo, type ReactNode } from 'react';
 import { MusicSettings } from './Music';
 import { useMusic } from '../music';
-import { setSplashEnabled, splashEnabled } from './Splash';
+import { LookCard, SplashCard } from './Look';
 import { useWorkspace } from '../store';
 import { Icon, type IconName } from '../icons';
 import { Mascot, moodFor } from './Brand';
@@ -93,7 +93,7 @@ export function MoreScreen({ go }: { go: (screen: MobileScreen) => void }) {
     { id: 'security', label: 'Security', hint: 'Devices, sign out, audit log', icon: 'lock', tint: 'slate' },
   ];
   const fun: MenuItem[] = [
-    { id: 'music', label: 'Music and intro', hint: musicHint, icon: 'music', tint: 'magenta' },
+    { id: 'music', label: 'Look, music and intro', hint: musicHint, icon: 'music', tint: 'magenta' },
   ];
   const badge = (id: MobileScreen) => {
     if (id === 'changes' && git && git.ahead + git.uncommitted.length > 0) return { value: git.ahead + git.uncommitted.length, bad: false };
@@ -146,7 +146,7 @@ export function MoreScreen({ go }: { go: (screen: MobileScreen) => void }) {
   );
 }
 
-const SETUP_TITLES: Record<string, string> = { music: 'Music', agents: 'Agents and models', knowledge: 'Instructions and skills', connections: 'Connections', projectsettings: 'This project', updates: 'Updates', security: 'Security' };
+const SETUP_TITLES: Record<string, string> = { music: 'Look and music', agents: 'Agents and models', knowledge: 'Instructions and skills', connections: 'Connections', projectsettings: 'This project', updates: 'Updates', security: 'Security' };
 
 export function SetupScreen({ id, onBack, onSignedOut }: { id: MobileScreen; onBack: () => void; onSignedOut: () => void }) {
   return (
@@ -154,7 +154,7 @@ export function SetupScreen({ id, onBack, onSignedOut }: { id: MobileScreen; onB
       <ScreenHeader title={SETUP_TITLES[id] ?? 'Settings'} onBack={onBack} />
       <div className="screen-scroll">
         <div className="setup-body">
-          {id === 'music' && <><MusicSettings /><SplashCard /></>}
+          {id === 'music' && <><LookCard /><MusicSettings /><SplashCard /></>}
           {id === 'agents' && <Agents />}
           {id === 'knowledge' && <KnowledgeSettings />}
           {id === 'connections' && <Connections />}
@@ -172,27 +172,12 @@ export const isSetupScreen = (id: string) => id in SETUP_TITLES;
 export function ProjectsScreen({ openImport, onOpened }: { openImport: () => void; onOpened: () => void }) {
   return (
     <div className="screen projects-screen">
-      <ScreenHeader title="Projects" right={<button className="add-btn" onClick={openImport} aria-label="Import from GitHub"><Icon name="plus" size={20} /></button>} />
+      <ScreenHeader title="Projects" right={<button className="add-btn" onClick={openImport} aria-label="Add a project"><Icon name="plus" size={20} /></button>} />
       <div className="screen-scroll">
         <ProjectList onOpened={onOpened} />
-        <div className="pad"><button className="btn wide" onClick={openImport}><Icon name="github" size={16} /> Import from GitHub</button></div>
+        <div className="pad"><button className="btn wide" onClick={openImport}><Icon name="plus" size={16} /> Add a project</button></div>
       </div>
     </div>
   );
 }
 
-function SplashCard() {
-  const [on, setOn] = useState(splashEnabled);
-  return (
-    <div className="settings-list">
-      <section className="setting-card">
-        <div className="setting-head"><h3>Opening screen</h3></div>
-        <p className="small muted">The 8 second KESJr intro that plays when you open the app. Tap it any time to skip.</p>
-        <label className="check-row">
-          <input type="checkbox" checked={on} onChange={(event) => { setSplashEnabled(event.target.checked); setOn(event.target.checked); }} />
-          <span>Play the intro when the app opens</span>
-        </label>
-      </section>
-    </div>
-  );
-}

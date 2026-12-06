@@ -1,3 +1,4 @@
+import { LookCard, SplashCard } from './Look';
 import { useEffect, useState } from 'react';
 import { del, get, patch, post, put } from '../api';
 import { useWorkspace } from '../store';
@@ -17,7 +18,7 @@ export function SettingsDialog({ onClose, onSignedOut }: { onClose: () => void; 
       <div className="segmented" role="tablist">
         {(['agents', 'knowledge', 'connections', 'project', 'updates', 'music', 'security'] as Tab[]).map((item) => (
           <button key={item} role="tab" aria-selected={tab === item} className={tab === item ? 'on' : ''} onClick={() => setTab(item)}>
-            {{ agents: 'Agents', knowledge: 'Instructions', connections: 'Connections', project: 'This project', updates: 'Updates', music: 'Music', security: 'Security' }[item]}
+            {{ agents: 'Agents', knowledge: 'Instructions', connections: 'Connections', project: 'This project', updates: 'Updates', music: 'Look and music', security: 'Security' }[item]}
           </button>
         ))}
       </div>
@@ -27,7 +28,7 @@ export function SettingsDialog({ onClose, onSignedOut }: { onClose: () => void; 
         {tab === 'connections' && <Connections />}
         {tab === 'project' && <ProjectSettings />}
         {tab === 'updates' && <div className="settings-list"><UpdatesCard /></div>}
-        {tab === 'music' && <MusicSettings />}
+        {tab === 'music' && <><LookCard /><MusicSettings /><SplashCard /></>}
         {tab === 'security' && <Security onSignedOut={onSignedOut} />}
       </div>
     </Dialog>

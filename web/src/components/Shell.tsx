@@ -8,7 +8,7 @@ import { Output, type OutputTab } from './Output';
 import { Home } from './Home';
 import { MusicDock } from './Music';
 import { BuildScreen, isSetupScreen, MoreScreen, ProjectsScreen, ScreenHeader, SetupScreen } from './Screens';
-import { ImportDialog } from './ImportDialog';
+import { AddProjectDialog } from './AddProject';
 import { SettingsDialog } from './SettingsDialog';
 import { UpdateOverlay } from './Updates';
 
@@ -22,7 +22,7 @@ export function Shell({ onSignedOut }: { onSignedOut: () => void }) {
   return (
     <>
       {mobile ? <MobileShell openImport={shared.openImport} onSignedOut={onSignedOut} /> : <DesktopShell {...shared} />}
-      {importing && <ImportDialog onClose={() => setImporting(false)} />}
+      {importing && <AddProjectDialog onClose={() => setImporting(false)} />}
       {settings && <SettingsDialog onClose={() => setSettings(false)} onSignedOut={onSignedOut} />}
       <Toasts />
       <MusicDock />

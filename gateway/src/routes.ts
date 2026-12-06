@@ -14,7 +14,7 @@ import { subscribe } from './events.js';
 import { getJob, isJobRunning, listJobs, startJob } from './jobs.js';
 import { assertNoMerge, branchStatus, diffAgainst, fetchBase, filesWithConflictMarks, git, gitOk, isProtectedBranch, mergeBase, mergeInProgress, predictConflicts, pushHeadToBase, pushWorkingBranch, currentBranch, saveLooseChanges, startMergeForAgent } from './git.js';
 import { githubToken, githubUser, isBranchProtected, listRepos, openPullRequest } from './github.js';
-import { assertProjectId, getProject, importRepository, listProjects, projectDir, readMeta, refreshProfile, removeProject, startWorkingBranch, writeMeta } from './projects.js';
+import { assertProjectId, getProject, importRepository, isIndependent, listProjects, projectDir, readMeta, refreshProfile, removeProject, startWorkingBranch, writeMeta } from './projects.js';
 import { activeRun, anyActiveRun, EFFORTS, listRuns, replyStyle, startRun, stopRun, type Agent, type RunMode } from './runs.js';
 import { closePreviewProxy, ensurePreviewProxy, previewOrigin, previewProxyPort } from './preview-proxy.js';
 import { createVercelProject, deployFromGit, getDeployment, getVercelProject, githubRepoId, listDeployments, listVercelProjects, vercelToken } from './vercel.js';
@@ -36,6 +36,7 @@ import { deployableFunctions, deployFunctions, planDeploy } from './functions-de
 import fs from 'node:fs';
 import path from 'node:path';
 import { addTrack, listTracks, removeTrack, streamTrack } from './music.js';
+import { checkNames, copyProject, createProject, repointPlan, repointToOwnSupabase, type BackendChoice } from './independent.js';
 import { cloudflareStatus, connectCloudflare, deleteImage, generateImage, imageFile, listImages, saveImageToProject } from './images.js';
 
 type Ctx = { req: IncomingMessage; res: ServerResponse; params: Record<string, string>; query: URLSearchParams; principal: Principal };
@@ -70,7 +71,9 @@ route('GET', '/api/v1/system/status', async () => {
       github: secretInfo('github.token'),
       vercel: { ...secretInfo('vercel.token'), teamId: readSetting('vercel.teamId') },
       cloudflare: cloudflareStatus(),
+      supabase: secretInfo('supabase.accessToken'),
     },
+    gitHost: { local: config.gitHost !== 'https://github.com' },
     governance: governanceInfo(),
     limits: { runMaxMinutes: config.runMaxMinutes, autoRepairDefault: config.autoRepairDefault, workingBranchPrefix: config.workingBranchPrefix, protectedBranches: config.protectedBranches },
     audit: verifyAudit(),
@@ -238,6 +241,45 @@ route('POST', '/api/v1/github/import', async ({ req }) => {
   return { jobId: job.id };
 });
 
+/* ------------------------------------------- independent projects */
+
+// A new project with a repository of its own, started from the Command Handler starter
+route('POST', '/api/v1/projects/new', async ({ req }) => {
+  const body = await readJson(req);
+  const names = checkNames({ name: body.name, repoName: body.repoName });
+  const raw = (body.backend ?? {}) as Record<string, unknown>;
+  const backend: BackendChoice = raw.mode === 'existing'
+    ? { mode: 'existing', url: String(raw.url ?? ''), key: String(raw.key ?? '') }
+    : raw.mode === 'create' ? { mode: 'create', organization: typeof raw.organization === 'string' ? raw.organization : undefined } : { mode: 'none' };
+  const agent = body.agent === 'codex' ? 'codex' : 'claude';
+  const job = startJob('import', 'new project', (log) => createProject({ ...names, private: body.private !== false, backend, agent }, log), { exclusiveKey: `new:${names.repoName}`, detail: { repoName: names.repoName, backend: backend.mode } });
+  return { jobId: job.id };
+});
+
+// Copy and continue: a new repository with the full history and what you have now
+route('POST', '/api/v1/projects/:id/copy', async (ctx) => {
+  const id = pid(ctx);
+  const body = await readJson(ctx.req);
+  const names = checkNames({ name: body.name, repoName: body.repoName });
+  const job = startJob('import', id, (log) => copyProject({ projectId: id, ...names, private: body.private !== false }, log), { exclusiveKey: `new:${names.repoName}`, detail: { from: id, repoName: names.repoName } });
+  return { jobId: job.id };
+});
+
+// Copy a GitHub repository into a new one of your own, without importing the original
+route('POST', '/api/v1/github/copy', async ({ req }) => {
+  const body = await readJson(req);
+  const fullName = str(body.fullName, 'fullName', { max: 140 });
+  const names = checkNames({ name: body.name, repoName: body.repoName });
+  const job = startJob('import', 'copy', (log) => copyProject({ fullName, ...names, private: body.private !== false }, log), { exclusiveKey: `new:${names.repoName}`, detail: { from: fullName, repoName: names.repoName } });
+  return { jobId: job.id };
+});
+
+route('GET', '/api/v1/projects/:id/backend', async (ctx) => repointPlan(pid(ctx)));
+route('POST', '/api/v1/projects/:id/backend', async (ctx) => {
+  const body = await readJson(ctx.req);
+  return repointToOwnSupabase(pid(ctx), { url: body.url, key: body.key, confirm: body.confirm });
+});
+
 /* ---------------------------------------------------------------- projects */
 
 route('GET', '/api/v1/projects', async () => ({ projects: await listProjects() }));
@@ -304,7 +346,7 @@ route('GET', '/api/v1/projects/:id/knowledge', async (ctx) => {
   const id = pid(ctx);
   const meta = readMeta(id);
   const engineKnowledge = await engine<{ customInstructions?: string; knowledgeFile?: string | null; knowledgeFileContent?: string }>(`/api/projects/${id}/instructions`).catch(() => null);
-  const playbook = playbookFor(meta.profile);
+  const playbook = playbookFor(meta.profile, isIndependent(meta));
   return {
     instructions: engineKnowledge?.customInstructions ?? '',
     max: MAX_INSTRUCTIONS,

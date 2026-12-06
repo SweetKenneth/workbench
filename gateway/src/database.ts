@@ -100,7 +100,8 @@ export function setTarget(projectId: string, input: { url?: string; serviceKey?:
       throw new HttpError(400, 'Target must be a Supabase project URL like https://<ref>.supabase.co', 'invalid');
     }
     const sourceRef = meta.profile?.supabase?.projectRef;
-    if (sourceRef && sourceRef === refFromUrl(url.origin)) {
+    // The guard is against the Lovable Cloud backend; a project you made yourself already uses its target
+    if (sourceRef && sourceRef === refFromUrl(url.origin) && meta.ownBackend?.ref !== sourceRef) {
       throw new HttpError(400, 'That is the source project (the Lovable Cloud backend). Pick the new project you own as the target.', 'same_project');
     }
     writeMeta({ ...meta, database: { targetUrl: url.origin, configuredAt: new Date().toISOString() } });

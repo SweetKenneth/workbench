@@ -24,6 +24,11 @@ export interface Project {
   profile: Profile | null;
   settings: { agent: Agent; model: string | null; effort: string | null; autoRepair: number };
   vercel: { projectId: string; projectName: string; teamId: string | null } | null;
+  /** How it started: imported (may be shared with Lovable), created here, or copied into its own repo */
+  origin?: { kind: 'imported' | 'created' | 'copied'; from?: string | null; at: string } | null;
+  /** Created or copied: a repository of its own that nothing else writes to */
+  independent?: boolean;
+  ownBackend?: { url: string; ref: string | null; at: string } | null;
 }
 
 export interface ChatMessage {

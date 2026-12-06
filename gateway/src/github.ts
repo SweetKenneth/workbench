@@ -117,3 +117,33 @@ export async function openPullRequest(fullName: string, head: string, base: stri
 }
 
 export const REPO_FULL_NAME = /^[A-Za-z0-9_.-]{1,39}\/[A-Za-z0-9_.-]{1,100}$/;
+
+/** GitHub's own rule for repository names */
+export const REPO_NAME = /^[A-Za-z0-9_.-]{1,100}$/;
+
+/**
+ * Creates an empty repository under the signed-in account. The name is checked first so the
+ * person hears "already taken" in plain words instead of GitHub's 422.
+ */
+export async function createRepository(input: { name: string; private: boolean; description?: string }): Promise<RepoSummary> {
+  const user = await githubUser();
+  const taken = await fetch(`${API}/repos/${user.login}/${input.name}`, {
+    headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${githubToken()}`, 'User-Agent': 'workbench-gateway' },
+    signal: AbortSignal.timeout(20_000),
+  }).catch(() => null);
+  if (taken?.ok) throw new HttpError(409, `You already have a repository called ${user.login}/${input.name} on GitHub. Pick another name.`, 'repo_exists');
+  try {
+    const repo = await gh<RawRepo>('/user/repos', {
+      method: 'POST',
+      body: { name: input.name, private: input.private, description: input.description?.slice(0, 300) ?? '', auto_init: false, has_wiki: false },
+    });
+    return toSummary(repo);
+  } catch (error) {
+    const message = (error as Error).message;
+    if (/name already exists/i.test(message)) throw new HttpError(409, `You already have a repository called ${user.login}/${input.name} on GitHub. Pick another name.`, 'repo_exists');
+    if (/Resource not accessible|403/i.test(message) || (error as HttpError).status === 403) {
+      throw new HttpError(403, 'Your GitHub token is not allowed to create repositories. Make a token with the "Administration: write" permission (fine-grained, All repositories) or the "repo" scope (classic), and save it in More > Connections.', 'github_forbidden');
+    }
+    throw error;
+  }
+}

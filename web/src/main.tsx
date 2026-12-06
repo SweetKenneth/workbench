@@ -13,8 +13,19 @@ import '@fontsource/figtree/latin-700.css';
 import '@fontsource/exo-2/latin-700-italic.css';
 import '@fontsource/exo-2/latin-800-italic.css';
 import '@fontsource/bangers/latin-400.css';
+import '@fontsource/doto/latin-700.css';
+import '@fontsource/doto/latin-900.css';
+import '@fontsource/ibm-plex-mono/latin-400.css';
+import '@fontsource/ibm-plex-mono/latin-500.css';
+import '@fontsource/ibm-plex-mono/latin-600.css';
+import '@fontsource/ibm-plex-mono/latin-700.css';
+import '@fontsource/yellowtail/latin-400.css';
 import './styles.css';
 import './theme-pop.css';
+import './theme-dot.css';
+import { applyTheme, getTheme } from './theme';
+
+applyTheme(getTheme());
 
 function App() {
   const [session, setSession] = useState<{ authenticated: boolean; ownerConfigured: boolean } | null>(null);

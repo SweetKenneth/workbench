@@ -112,7 +112,7 @@ In Safari: Share > Add to Home Screen. It opens full screen like an app, with th
 
 Settings > Connections.
 
-- **GitHub:** create a fine-grained token at github.com/settings/personal-access-tokens. Repository access: only the repositories you want here. Permissions: Contents read and write, Pull requests read and write, Metadata read.
+- **GitHub:** create a fine-grained token at github.com/settings/personal-access-tokens. Repository access: only the repositories you want here. Permissions: Contents read and write, Pull requests read and write, Metadata read. To make new projects and copies from the app, the token also needs to create repositories: a fine-grained token with "All repositories" and Administration read and write, or a classic token with the `repo` scope.
 - **Vercel:** create a token at vercel.com/account/tokens, scoped to the team that owns your projects. Add the team id if your projects live in a team.
 
 Tokens are encrypted on the machine with the key in `workbench.env` and never shown again.

@@ -18,7 +18,7 @@ import { audit } from './audit.js';
 import { emit } from './events.js';
 import { engine, followEngineEvents, type EngineEvent } from './engine.js';
 import { git, gitOk, headSha, isProtectedBranch, currentBranch, newWorkingBranchName } from './git.js';
-import { projectDir, readMeta } from './projects.js';
+import { isIndependent, projectDir, readMeta } from './projects.js';
 import { governanceCheck } from './governance.js';
 import { HttpError, newId, readJsonFile } from './util.js';
 import { pickModel, type AutoPick } from './auto.js';
@@ -218,7 +218,7 @@ export async function startRun(projectId: string, input: StartRunInput): Promise
         reasoningEffort: effort ?? undefined,
         requestId: run.id,
         replyStyle: run.replyStyle,
-        workbenchContext: agentContext(meta.profile),
+        workbenchContext: agentContext(meta.profile, isIndependent(meta)),
         images: (input.images ?? []).map((image) => ({ name: image.name, base64_data: image.base64, mime_type: image.mimeType })),
       },
     });

@@ -66,6 +66,11 @@ The full machine-readable description is [openapi.yaml](openapi.yaml). This page
 | GET | `/api/v1/governance` | Governance provider and pipeline (off by default) |
 | GET | `/api/v1/github/repos` | Repositories the GitHub token can see. Query q |
 | POST | `/api/v1/github/import` | Import a repository as a project. Body {fullName, baseBranch?, agent?}. Returns {jobId}; the job result is the project |
+| POST | `/api/v1/github/copy` | Copy a repository into a new one of your own (full history) and open the copy. Body {fullName, name, repoName?, private?}. Returns {jobId} |
+| POST | `/api/v1/projects/new` | New project with its own repository, from the starter (Vite, React, TypeScript, Tailwind). Body {name, repoName?, private?, agent?, backend?: {mode: 'none'} or {mode: 'existing', url, key} or {mode: 'create', organization?}}. Returns {jobId}; the job result is the project, with `warnings` |
+| POST | `/api/v1/projects/{id}/copy` | Copy and continue: a new repository with the full history and what the workspace has now (unsent and unsaved work included); the original repository and workspace are not changed. Body {name, repoName?, private?}. Returns {jobId} |
+| GET | `/api/v1/projects/{id}/backend` | The Supabase address and key the code uses now, whether the project is independent, the phrase to confirm, and Lovable-only services found in the code |
+| POST | `/api/v1/projects/{id}/backend` | Switch the code to your own Supabase project and commit it. Body {url, key (publishable or anon), confirm}. 428 without the phrase, 400 for secret keys, 409 with unsaved changes |
 | GET | `/api/v1/projects` | All projects with import metadata and settings |
 | GET | `/api/v1/projects/{id}` | One project and its active run |
 | PATCH | `/api/v1/projects/{id}` | Per-project settings. Body any of {agent, model, effort, autoRepair} |

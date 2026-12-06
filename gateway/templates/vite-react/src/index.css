@@ -1,0 +1,56 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Design tokens. Components use these names (bg-background, text-primary, border-border),
+   so changing the look of the whole app happens here. Colors are HSL values. */
+@layer base {
+  :root {
+    --background: 40 33% 97%;
+    --foreground: 250 20% 14%;
+    --card: 0 0% 100%;
+    --card-foreground: 250 20% 14%;
+    --primary: 250 45% 32%;
+    --primary-foreground: 40 33% 97%;
+    --secondary: 40 25% 90%;
+    --secondary-foreground: 250 20% 14%;
+    --muted: 40 20% 92%;
+    --muted-foreground: 250 8% 38%;
+    --accent: 45 100% 62%;
+    --accent-foreground: 250 20% 14%;
+    --destructive: 350 75% 42%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 40 15% 84%;
+    --input: 40 15% 84%;
+    --ring: 250 45% 32%;
+    --radius: 0.75rem;
+  }
+
+  .dark {
+    --background: 250 22% 9%;
+    --foreground: 40 33% 96%;
+    --card: 250 20% 12%;
+    --card-foreground: 40 33% 96%;
+    --primary: 45 100% 62%;
+    --primary-foreground: 250 22% 9%;
+    --secondary: 250 15% 18%;
+    --secondary-foreground: 40 33% 96%;
+    --muted: 250 15% 16%;
+    --muted-foreground: 250 8% 68%;
+    --accent: 45 100% 62%;
+    --accent-foreground: 250 22% 9%;
+    --destructive: 350 70% 55%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 250 15% 20%;
+    --input: 250 15% 20%;
+    --ring: 45 100% 62%;
+  }
+
+  * {
+    @apply border-border;
+  }
+
+  body {
+    @apply bg-background text-foreground antialiased;
+  }
+}

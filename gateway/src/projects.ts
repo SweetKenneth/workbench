@@ -33,7 +33,23 @@ export interface ProjectMeta {
   database: { targetUrl: string | null; configuredAt: string | null } | null;
   /** Where Send goes: straight to the base branch (default, like Lovable) or a working branch for a pull request */
   shipTo?: 'base' | 'branch';
+  /**
+   * How the project started. Imported repositories may also be edited in Lovable; created and
+   * copied ones have a repository of their own that nothing else writes to.
+   */
+  origin?: ProjectOrigin;
+  /** A Supabase project the owner connected as this app's own backend (made for it, or switched to) */
+  ownBackend?: { url: string; ref: string | null; at: string } | null;
 }
+
+export interface ProjectOrigin {
+  kind: 'imported' | 'created' | 'copied';
+  /** For a copy: the repository it was copied from */
+  from?: string | null;
+  at: string;
+}
+
+export const isIndependent = (meta: Pick<ProjectMeta, 'origin'>) => meta.origin?.kind === 'created' || meta.origin?.kind === 'copied';
 
 const metaDir = () => path.join(config.dataDir, 'projects');
 const metaFile = (id: string) => path.join(metaDir(), `${id}.json`);
@@ -106,6 +122,9 @@ function summarize(project: EngineProject, meta: ProjectMeta) {
     settings: meta.settings,
     vercel: meta.vercel,
     importedAt: meta.importedAt,
+    origin: meta.origin ?? (meta.source === 'github' ? { kind: 'imported' as const, from: null, at: meta.importedAt ?? '' } : null),
+    independent: isIndependent(meta),
+    ownBackend: meta.ownBackend ?? null,
   };
 }
 
@@ -153,7 +172,7 @@ async function publicRepoInfo(fullName: string): Promise<RepoSummary> {
  * scaffolds or restructures it.
  */
 export async function importRepository(
-  input: { fullName: string; baseBranch?: string; agent?: 'claude' | 'codex' },
+  input: { fullName: string; baseBranch?: string; agent?: 'claude' | 'codex'; origin?: Omit<ProjectOrigin, 'at'>; description?: string; settings?: Partial<ProjectSettings> },
   log: (line: string) => void,
 ): Promise<ReturnType<typeof summarize>> {
   if (!REPO_FULL_NAME.test(input.fullName)) throw new HttpError(400, 'Repository must look like owner/name', 'invalid');
@@ -166,7 +185,7 @@ export async function importRepository(
 
   const id = newProjectId(repo.name);
   const agent = input.agent ?? 'claude';
-  await engine('/api/projects', { method: 'POST', body: { project_id: id, name: repo.name, preferredCli: agent, description: `Imported from ${repo.fullName}` } });
+  await engine('/api/projects', { method: 'POST', body: { project_id: id, name: repo.name, preferredCli: agent, description: input.description ?? `Imported from ${repo.fullName}` } });
   const dir = projectDir(id);
   try {
     if (fs.readdirSync(dir).length > 0) throw new HttpError(409, 'Engine project folder is not empty', 'not_empty');
@@ -210,9 +229,10 @@ export async function importRepository(
       baseBranch: base,
       importedAt: new Date().toISOString(),
       profile,
-      settings: { ...defaultSettings(), agent },
+      settings: { ...defaultSettings(), ...input.settings, agent },
       vercel: null,
       database: null,
+      origin: { kind: input.origin?.kind ?? 'imported', from: input.origin?.from ?? null, at: new Date().toISOString() },
     };
     writeMeta(meta);
     return await getProject(id);

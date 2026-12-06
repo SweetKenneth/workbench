@@ -1,3 +1,4 @@
+import { OwnBackendCard } from './AddProject';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, get, pollJob, post, put } from '../api';
 import { useWorkspace } from '../store';
@@ -6,7 +7,7 @@ import { useApproval } from './ui';
 import { Failsafe } from './Failsafe';
 
 export function Database() {
-  const { projectId, notify } = useWorkspace();
+  const { projectId, notify, project } = useWorkspace();
   const { ask, element } = useApproval();
   const [info, setInfo] = useState<any>(null);
   const [form, setForm] = useState({ url: '', serviceKey: '', dbUrl: '' });
@@ -120,6 +121,8 @@ export function Database() {
       </section>
 
       <Failsafe onDatabaseChanged={() => void load()} restore={(sourceId) => step('restore_pgdump', 'Restore into target', sourceId)} />
+
+      {project && <OwnBackendCard project={project} />}
 
       <section className="ship-step">
         <h3><Icon name="upload" size={16} /> Backups to bring over</h3>

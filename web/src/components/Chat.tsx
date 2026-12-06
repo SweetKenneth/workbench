@@ -172,7 +172,7 @@ export function Chat({ mobile, onToggleSidebar, onShowTab, prefill: incoming }: 
   if (!project) {
     return (
       <div className="chat">
-        <Empty icon="project" title="Pick a project">Choose a project, or import one of your GitHub repositories.</Empty>
+        <Empty icon="project" title="Pick a project">Choose a project, or add one: start something new or bring in a GitHub repository.</Empty>
       </div>
     );
   }

@@ -88,7 +88,7 @@ FAILSAFE v1 carries public-table rows only. Its own README says so: no auth user
 - Without FAILSAFE capture: storage files, secrets and edge functions are not in Lovable's export. Use FAILSAFE capture for them.
 - Settings that live outside the database, by hand in the new project: Authentication → URL Configuration (site and redirect URLs), Sign In / Providers (your own Google or Apple client; Lovable-managed Google sign-in does not move), Emails (templates, SMTP). `failsafe/MIGRATION.md` lists them per app.
 - Functions that call Lovable's AI gateway (`LOVABLE_API_KEY`) need your own provider key.
-- Point the app at the new project in Build mode on a working branch, for example: "Point the Supabase client at the new project using VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY from env." Then push, preview on Vercel, and merge when it works.
+- Point the app's code at the new project: Database → **Use your own Supabase in the code**. Paste the project's address and publishable key and type the phrase. `.env`, `supabase/config.toml`, the Supabase client and any file with the old address or key written into it (stored image links, for example) change in one commit you can undo from History; the preview uses the new project straight away, and Send puts it on GitHub. Secret keys are refused. On a repository shared with Lovable it asks for the stronger phrase `disconnect lovable backend`, because Lovable's build would stop using Lovable's backend; to keep Lovable working, use **Copy and continue** first and switch the copy.
 - If you keep using Lovable for that app, connect the new Supabase project to it in Lovable.
 
 ## Why the npm package is not used

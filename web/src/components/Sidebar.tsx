@@ -7,6 +7,7 @@ import { post } from '../api';
 import type { Project } from '../types';
 import { FileTree } from './FileTree';
 import { History } from './History';
+import { CopyProjectDialog } from './AddProject';
 
 const THUMBS = [
   ['#22c7f5', '#4c6bff', '#9b4dff'],
@@ -34,6 +35,7 @@ export function ProjectList({ onOpened, compact }: { onOpened?: () => void; comp
   const { projects, projectId, selectProject, refreshProjects, notify } = useWorkspace();
   const [query, setQuery] = useState('');
   const [menuFor, setMenuFor] = useState<Project | null>(null);
+  const [copyOf, setCopyOf] = useState<Project | null>(null);
   const { ask, element } = useApproval();
   // The same repository imported more than once: say so, so the extra copies can be removed
   const copies = useMemo(() => {
@@ -91,6 +93,7 @@ export function ProjectList({ onOpened, compact }: { onOpened?: () => void; comp
                   {project.repo ? project.repo.fullName : 'Local project'}
                   {!compact && project.lastActiveAt ? `, ${timeAgo(project.lastActiveAt)}` : ''}
                 </span>
+                {project.independent && <span className="own-chip" title={project.origin?.from ? `Copied from ${project.origin.from}` : 'Made in Command Handler'}>Own repo</span>}
                 {project.repo && (copies.get(project.repo.fullName) ?? 0) > 1 && <span className="copies-chip">{copies.get(project.repo.fullName)} copies of this repo</span>}
               </span>
               {project.id === projectId && !compact && <span className="status-chip ok">Open</span>}
@@ -99,18 +102,20 @@ export function ProjectList({ onOpened, compact }: { onOpened?: () => void; comp
           </li>
         ))}
       </ul>
-      {projects.length === 0 && <p className="muted small pad">No projects yet. Import one of your GitHub repositories to start.</p>}
+      {projects.length === 0 && <p className="muted small pad">No projects yet. Start a new one, or bring in one of your GitHub repositories.</p>}
       {menuFor && (
         <Dialog title={menuFor.name} onClose={() => setMenuFor(null)}>
           <div className="action-list">
             {menuFor.repo && (
               <a className="btn wide" href={menuFor.repo.htmlUrl ?? `https://github.com/${menuFor.repo.fullName}`} target="_blank" rel="noreferrer"><Icon name="github" size={16} /> Open on GitHub</a>
             )}
+            <button className="btn wide" onClick={() => { setCopyOf(menuFor); setMenuFor(null); }}><Icon name="copy" size={16} /> Copy and continue in a new repo</button>
             <button className="btn wide danger" onClick={() => void remove(menuFor)}><Icon name="trash" size={16} /> Remove from Command Handler</button>
             <p className="muted small">Removing deletes this project's copy here, its chats and images. {menuFor.repo ? 'The GitHub repository is never touched, so you can import it again any time.' : 'This project only exists here.'}</p>
           </div>
         </Dialog>
       )}
+      {copyOf && <CopyProjectDialog project={copyOf} onClose={() => setCopyOf(null)} />}
       {element}
     </div>
   );
@@ -129,7 +134,7 @@ export function Sidebar({ openImport, openSettings, onOpenFile, onOpenHistory }:
       <div className="sidebar-section">
         <div className="section-head">
           <h3>Projects</h3>
-          <button className="icon-btn small" onClick={openImport} title="Import from GitHub" aria-label="Import from GitHub"><Icon name="plus" size={16} /></button>
+          <button className="icon-btn small" onClick={openImport} title="Add a project" aria-label="Add a project"><Icon name="plus" size={16} /></button>
         </div>
         <ProjectList />
       </div>

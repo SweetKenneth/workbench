@@ -65,6 +65,14 @@ node scripts/test/e2e-signin.mjs
 # Git lock files: a lock left by a killed git is cleared, one held by a running git is waited for
 # and never removed, 24 jobs at once don't collide, startup sweep (5 checks, after building the gateway)
 node scripts/test/unit-gitlock.mjs
+
+# Independent projects (10 checks): new projects with their own repository (no backend, an existing
+# Supabase, a new one made through the Management API stand-in, the plan limit), the new project's
+# live preview, Copy and continue with unsent and unsaved work, copying straight from GitHub, and
+# switching the code to your own Supabase. The gateway must run with
+#   WORKBENCH_SUPABASE_API_URL=http://127.0.0.1:4610 WORKBENCH_TEST_ALLOW_LOCAL_DB=1
+#   WORKBENCH_SUPABASE_POLL_MS=200 WORKBENCH_LOCAL_GIT_OWNER=me
+node scripts/test/e2e-independent.mjs
 ```
 
 `WORKBENCH_AGENT_ENV_PASSTHROUGH`, `WORKBENCH_GIT_HOST` and `WORKBENCH_TEST_ALLOW_LOCAL_DB` exist for tests. Do not set them on the real machine.

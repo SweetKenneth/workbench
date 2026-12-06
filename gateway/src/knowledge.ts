@@ -73,21 +73,32 @@ const REACT_APP: Playbook = {
   text: `This is a React app. Before adding something new, read two or three similar files and follow their structure, naming, styling and data patterns. Keep components focused, keep layouts working at phone width, and keep accessibility basics (labels, alt text, focus states).`,
 };
 
-export function playbookFor(profile: ProjectProfile | null): Playbook | null {
+/** The same layout for a project that has its own repository and no tie to Lovable */
+const INDEPENDENT_STYLE: Playbook = {
+  id: 'lovable-react-own',
+  name: 'Vite + React app in the Lovable layout (independent)',
+  text: LOVABLE_STYLE.text
+    .replace('It may also be edited in Lovable, which syncs through GitHub, so keep its structure recognisable:', 'It has its own repository and is not connected to Lovable, but it keeps Lovable\'s layout so it stays familiar:')
+    .replace("src/integrations/supabase/client.ts and src/integrations/supabase/types.ts are generated. Don't edit them by hand; use the typed client.", 'src/integrations/supabase/client.ts reads the address and publishable key from .env; import the client from there. Generate types with the Supabase CLI when the schema changes.')
+    .replace('The shadcn/ui primitives in src/components/ui are generated building blocks: compose and extend them, don\'t rewrite them.', 'Shared building blocks live in src/components/ui (shadcn/ui style, with the cn helper in src/lib/utils.ts). Add new ones there in the same style.'),
+};
+
+export function playbookFor(profile: ProjectProfile | null, independent = false): Playbook | null {
   if (!profile) return null;
   const has = (name: string) => profile.frameworks.includes(name);
   if (has('Next.js')) return NEXT_APP;
+  if (independent && has('Vite') && has('React')) return INDEPENDENT_STYLE;
   if (profile.lovable || (has('Vite') && has('React') && profile.supabase)) return LOVABLE_STYLE;
   if (has('React')) return REACT_APP;
   return null;
 }
 
 /** The hidden context the engine adds to the agent's first message (and again when it changes) */
-export function agentContext(profile: ProjectProfile | null): string {
+export function agentContext(profile: ProjectProfile | null, independent = false): string {
   const parts: string[] = [];
   const workspace = workspaceInstructions().trim();
   if (workspace) parts.push(`<workspace_instructions>\nThe owner's rules for every project. Project instructions and the repository's own rule files come first where they disagree.\n${workspace}\n</workspace_instructions>`);
-  const playbook = playbookFor(profile);
+  const playbook = playbookFor(profile, independent);
   if (playbook) parts.push(`<stack_playbook name="${playbook.name}">\n${playbook.text}\n</stack_playbook>`);
   return parts.join('\n\n');
 }
