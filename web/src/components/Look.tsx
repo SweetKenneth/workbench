@@ -13,9 +13,9 @@ export function LookCard() {
         <div className="setting-head"><h3>Look</h3></div>
         <fieldset className="choice-group">
           <legend className="sr-only">Look</legend>
-          <label className={`choice${theme === 'dot' ? ' on' : ''}`}>
-            <input type="radio" name="look" checked={theme === 'dot'} onChange={() => pick('dot')} />
-            <span><strong>Dot matrix takeover</strong><small>Something got into the old printer: paper printouts on a neon CRT, and a glitching dot-matrix head that runs the place.</small></span>
+          <label className={`choice${theme === 'workstation' ? ' on' : ''}`}>
+            <input type="radio" name="look" checked={theme === 'workstation'} onChange={() => pick('workstation')} />
+            <span><strong>Workstation</strong><small>An old computer, reimagined: a platinum case, keys that press, and a green screen where the machine talks.</small></span>
           </label>
           <label className={`choice${theme === 'pop' ? ' on' : ''}`}>
             <input type="radio" name="look" checked={theme === 'pop'} onChange={() => pick('pop')} />

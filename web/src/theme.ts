@@ -1,15 +1,15 @@
 import { useEffect, useState } from 'react';
-/* The app's look: the dot-matrix printout (default) or the pop art dusk desert. The choice is
-   stored on this device; public/boot.js applies it before the first paint. */
+/* The app's look: Workstation, an old computer reimagined (default), or the pop art dusk desert.
+   The choice is stored on this device; public/boot.js applies it before the first paint. */
 
-export type Theme = 'dot' | 'pop';
+export type Theme = 'workstation' | 'pop';
 const KEY = 'wb.theme';
 
 export function getTheme(): Theme {
   try {
-    return localStorage.getItem(KEY) === 'dot' ? 'dot' : 'pop';
+    return localStorage.getItem(KEY) === 'pop' ? 'pop' : 'workstation';
   } catch {
-    return 'pop';
+    return 'workstation';
   }
 }
 
@@ -35,7 +35,7 @@ export function applyTheme(theme: Theme) {
       el.dataset.theme = theme;
     }
   }
-  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'dot' ? '#efe9d6' : '#121a4f');
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'workstation' ? '#e3e1dc' : '#121a4f');
 }
 
 export function setTheme(theme: Theme) {

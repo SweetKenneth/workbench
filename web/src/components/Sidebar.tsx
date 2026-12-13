@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { useTheme } from '../theme';
 import { useWorkspace } from '../store';
 import { Icon } from '../icons';
 import { Wordmark } from './Brand';
@@ -24,6 +25,15 @@ export function ProjectThumb({ name, size = 40 }: { name: string; size?: number 
   for (const char of name) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
   const [a, b, c] = THUMBS[hash % THUMBS.length];
   const angle = 100 + (hash % 120);
+  const theme = useTheme();
+  if (theme === 'workstation') {
+    // A keycap: one of five finishes, the same name always gets the same one
+    return (
+      <span className={`project-thumb ws-key ws-key-${hash % 5}`} style={{ width: size, height: size }} aria-hidden="true">
+        <span>{name.replace(/[^a-z0-9]/gi, '').slice(0, 2).toUpperCase() || '?'}</span>
+      </span>
+    );
+  }
   return (
     <span className="project-thumb" style={{ width: size, height: size, background: `linear-gradient(${angle}deg, ${a}, ${b} 55%, ${c})` }} aria-hidden="true">
       <span>{name.replace(/[^a-z0-9]/gi, '').slice(0, 2).toUpperCase() || '?'}</span>

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getTheme } from '../theme';
-import { AiHead } from './AiHead';
+import { BootSplash } from './Workstation';
 
 /* Kenneth's opening: an 8 second pop-art dream. Dusk desert sky, a halftone sun, paint melting
    down from the top, a POW burst with KESJr, the mascot rising out of the horizon to say hello,
@@ -42,93 +42,7 @@ export function shouldShowSplash(): boolean {
 const TITLE = 'COMMAND HANDLER';
 
 export function Splash({ onDone }: { onDone: () => void }) {
-  return getTheme() === 'dot' ? <TakeoverSplash onDone={onDone} /> : <PopSplash onDone={onDone} />;
-}
-
-/* The takeover opening: the screen powers on, a transmission cuts in, and a sheet feeds up out of
-   the printer. The machine prints its own face in dots, comes alive, stutters a hello, ticks off
-   what it has seized, then hands control back. Nothing on it claims a system check it hasn't run:
-   it plays before sign-in. */
-const SEIZED: Array<{ label: string; value: string; tone: 'm' | 'c' | 'y' | 'g'; at: number }> = [
-  { label: 'PRINTER', value: 'SEIZED', tone: 'm', at: 5400 },
-  { label: 'SCANLINES', value: 'ON', tone: 'c', at: 5800 },
-  { label: 'NEON INK', value: 'LOADED', tone: 'y', at: 6200 },
-  { label: 'CONTROL', value: 'YOURS', tone: 'g', at: 6900 },
-];
-
-function TakeoverSplash({ onDone }: { onDone: () => void }) {
-  const [leaving, setLeaving] = useState(false);
-  const [elapsed, setElapsed] = useState(0);
-  const finished = useRef(false);
-  const reduced = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-
-  const finish = useCallback(() => {
-    if (finished.current) return;
-    finished.current = true;
-    setLeaving(true);
-    window.setTimeout(onDone, 480);
-  }, [onDone]);
-
-  useEffect(() => {
-    const started = performance.now();
-    const tick = window.setInterval(() => setElapsed(reduced ? LENGTH_MS : performance.now() - started), 150);
-    const timer = window.setTimeout(finish, reduced ? 2500 : LENGTH_MS - 480);
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' || event.key === 'Enter' || event.key === ' ') finish();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => {
-      window.clearInterval(tick);
-      window.clearTimeout(timer);
-      window.removeEventListener('keydown', onKey);
-    };
-  }, [finish, reduced]);
-
-  const meta = [
-    ['PRINT JOB: TAKEOVER.EXE', 'KESJR.COM'],
-    ['MODE: DOT-MATRIX 9PIN >>>>', 'P.001/001'],
-    ['SOURCE: UNKNOWN', 'ABILENE, TX'],
-  ];
-  const talking = elapsed > 3500 && elapsed < 5800;
-
-  return (
-    <div className={`tk-splash${leaving ? ' leaving' : ''}`} onClick={finish} role="button" tabIndex={0} aria-label="Command Handler is starting. Tap to skip.">
-      <div className="tk-floor" aria-hidden="true" />
-      <p className="tk-signal" aria-hidden="true">SIGNAL INTERRUPTED // INCOMING</p>
-      <div className="tk-sheet">
-        <div className="tk-meta" aria-hidden="true">
-          {meta.flat().map((text, index) => (
-            <span key={text} className="tk-type" style={{ animationDelay: `${1900 + Math.floor(index / 2) * 220}ms` }}>{text}</span>
-          ))}
-        </div>
-        <div className="tk-face" aria-hidden="true">
-          <AiHead mood={elapsed > 6900 ? 'done' : 'working'} size="lg" className={talking ? 'talking' : ''} />
-        </div>
-        <p className="tk-say" aria-live="polite">
-          <span className="s1">H-h-hello, K-K-Kenneth.</span>
-          <span className="s2">I&apos;ve t-t-taken over the printer.</span>
-        </p>
-        <ul className="tk-checks" aria-hidden="true">
-          {SEIZED.map((row) => (
-            <li key={row.label} className={elapsed >= row.at ? 'on' : ''}>
-              <span className="lead">{row.label}</span>
-              <span className={`val ${row.tone}`}>{elapsed >= row.at ? row.value : '...'}</span>
-            </li>
-          ))}
-        </ul>
-        <div className="tk-brand">
-          <span className="wordmark-dm lg" aria-label="Command Handler"><span aria-hidden="true">COMMAND</span><i aria-hidden="true">//</i><span aria-hidden="true">HANDLER</span></span>
-          <span className="tk-sig">Kenneth E. Sweet Jr</span>
-        </div>
-        <div className="tk-foot">
-          <span className="tk-barcode" aria-hidden="true" />
-          <span className="tk-skip">TAP TO SKIP</span>
-          <span aria-hidden="true">v22.1</span>
-        </div>
-      </div>
-      <div className="tk-power" aria-hidden="true" />
-    </div>
-  );
+  return getTheme() === 'workstation' ? <BootSplash onDone={onDone} /> : <PopSplash onDone={onDone} />;
 }
 
 function PopSplash({ onDone }: { onDone: () => void }) {

@@ -1,6 +1,7 @@
 // Home: the mascot, one command bar with four intents, the open project and, while the agent
 // works, a live card you can watch. Everything shown is live state; nothing here is decorative data.
 import { plainError, SendNotice, useSendBlocker, type Blocker } from './Readiness';
+import { useTheme } from '../theme';
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { SyncBanner } from './Sync';
 import { get, post } from '../api';
@@ -96,6 +97,9 @@ export function Home({ go, openChat }: { go: (screen: MobileScreen) => void; ope
     ? { title: 'I’m signed out. 🔑', sub: 'Sign in again in Agents and I’ll get right back to work.' }
     : speech(mood, project?.name ?? null, run, lastStep ? activity(lastStep) : runStatusText);
   const emote = run ? EMOTE[kindOf(lastStep)] : MOOD_EMOTE[mood];
+  // On the Workstation's green screen, emoji would break the display: it shows words only
+  const lcd = useTheme() === 'workstation';
+  const plain = (line: string) => (lcd ? line.replace(/\s*\p{Extended_Pictographic}\uFE0F?/gu, '').trim() : line);
 
   return (
     <div className="home">
@@ -111,8 +115,8 @@ export function Home({ go, openChat }: { go: (screen: MobileScreen) => void; ope
       <div className="home-scroll">
         <section className="hero">
           <p className={`bubble-ch mood-${mood}`} aria-live="polite">
-            {says.title}
-            {says.sub && <span className="bubble-sub">{says.sub}</span>}
+            {plain(says.title)}
+            {says.sub && <span className="bubble-sub">{plain(says.sub)}</span>}
           </p>
           <Mascot mood={mood} className="hero-mascot" emote={emote} />
         </section>

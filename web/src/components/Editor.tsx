@@ -23,16 +23,16 @@ function language(path: string): Extension {
 }
 
 const highlight = HighlightStyle.define([
-  { tag: [tags.keyword, tags.controlKeyword, tags.moduleKeyword], color: '#8fb3ff' },
-  { tag: [tags.string, tags.special(tags.string)], color: '#9fd6a8' },
-  { tag: [tags.number, tags.bool, tags.null], color: '#f0b66b' },
-  { tag: [tags.comment, tags.lineComment, tags.blockComment], color: '#5f6876', fontStyle: 'italic' },
-  { tag: [tags.function(tags.variableName), tags.function(tags.propertyName)], color: '#d7dcff' },
-  { tag: [tags.typeName, tags.className, tags.tagName], color: '#7fd4e6' },
-  { tag: [tags.propertyName, tags.attributeName], color: '#c3c9d4' },
-  { tag: [tags.operator, tags.punctuation], color: '#8a93a3' },
-  { tag: tags.heading, color: '#e6e8ec', fontWeight: '600' },
-  { tag: tags.link, color: '#8fb3ff', textDecoration: 'underline' },
+  { tag: [tags.keyword, tags.controlKeyword, tags.moduleKeyword], color: 'var(--syn-kw, #8fb3ff)' },
+  { tag: [tags.string, tags.special(tags.string)], color: 'var(--syn-str, #9fd6a8)' },
+  { tag: [tags.number, tags.bool, tags.null], color: 'var(--syn-num, #f0b66b)' },
+  { tag: [tags.comment, tags.lineComment, tags.blockComment], color: 'var(--syn-com, #5f6876)', fontStyle: 'italic' },
+  { tag: [tags.function(tags.variableName), tags.function(tags.propertyName)], color: 'var(--syn-fn, #d7dcff)' },
+  { tag: [tags.typeName, tags.className, tags.tagName], color: 'var(--syn-type, #7fd4e6)' },
+  { tag: [tags.propertyName, tags.attributeName], color: 'var(--syn-prop, #c3c9d4)' },
+  { tag: [tags.operator, tags.punctuation], color: 'var(--syn-op, #8a93a3)' },
+  { tag: tags.heading, color: 'var(--syn-head, #e6e8ec)', fontWeight: '600' },
+  { tag: tags.link, color: 'var(--syn-link, #8fb3ff)', textDecoration: 'underline' },
 ]);
 
 const theme = EditorView.theme(
@@ -43,7 +43,7 @@ const theme = EditorView.theme(
     '.cm-gutters': { backgroundColor: 'transparent', color: 'var(--text-3)', border: 'none' },
     '.cm-activeLine': { backgroundColor: 'rgba(255,255,255,0.025)' },
     '.cm-activeLineGutter': { backgroundColor: 'transparent', color: 'var(--text-2)' },
-    '&.cm-focused .cm-selectionBackground, .cm-selectionBackground': { backgroundColor: 'rgba(61,123,255,0.28) !important' },
+    '&.cm-focused .cm-selectionBackground, .cm-selectionBackground': { backgroundColor: 'var(--syn-sel, rgba(61,123,255,0.28)) !important' },
     '.cm-cursor': { borderLeftColor: 'var(--accent)' },
     '&.cm-focused': { outline: 'none' },
     '.cm-foldGutter span': { color: 'var(--text-3)' },
