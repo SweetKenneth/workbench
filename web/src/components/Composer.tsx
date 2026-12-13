@@ -1,3 +1,4 @@
+import { plainError, SendNotice, useSendBlocker, type Blocker } from './Readiness';
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { patch, post } from '../api';
 import { useWorkspace } from '../store';
@@ -81,11 +82,13 @@ export function Composer({ mobile, prefill, onSent }: { mobile?: boolean; prefil
     void patch(`/api/v1/projects/${projectId}`, next).then(() => refreshProject()).catch((error) => notify((error as Error).message, 'error'));
   };
 
-  const blockedReason = '';
+  const blocker = useSendBlocker();
+  const [failed, setFailed] = useState<Blocker | null>(null);
 
   async function send() {
-    if (!projectId || !text.trim() || busy || run) return;
+    if (!projectId || !text.trim() || busy || run || blocker) return;
     setBusy(true);
+    setFailed(null);
     try {
       await post(`/api/v1/projects/${projectId}/runs`, {
         prompt: text.trim(),
@@ -105,7 +108,7 @@ export function Composer({ mobile, prefill, onSent }: { mobile?: boolean; prefil
       setHistoryIndex(-1);
       onSent();
     } catch (error) {
-      notify((error as Error).message, 'error');
+      setFailed(plainError((error as Error).message));
     } finally {
       setBusy(false);
     }
@@ -172,6 +175,7 @@ export function Composer({ mobile, prefill, onSent }: { mobile?: boolean; prefil
         value={text}
         onChange={(e) => {
           setText(e.target.value);
+          setFailed(null);
           setHistoryIndex(-1);
           if (mobile) {
             e.target.style.height = 'auto';
@@ -186,7 +190,7 @@ export function Composer({ mobile, prefill, onSent }: { mobile?: boolean; prefil
         aria-label="Prompt"
         enterKeyHint="enter"
       />
-      {blockedReason && <p className="composer-warning">{blockedReason}</p>}
+      {blocker ? <SendNotice blocker={blocker} /> : failed ? <SendNotice blocker={failed} onDismiss={() => setFailed(null)} /> : null}
       {picker && (
         <ModelSheet
           agent={agent}
@@ -240,7 +244,7 @@ export function Composer({ mobile, prefill, onSent }: { mobile?: boolean; prefil
         <input ref={fileInput} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden onChange={(e) => { void addImages(e.target.files); e.target.value = ''; }} />
         <button className="icon-btn" onClick={() => fileInput.current?.click()} aria-label="Attach images" title="Attach images"><Icon name="image" /></button>
         {(
-          <button className={`btn send ${mode}${mobile ? ' round' : ''}`} onClick={() => void send()} disabled={!text.trim() || busy || Boolean(blockedReason) || Boolean(run)} title={run ? 'The agent is working. Stop it from the bar at the top.' : mobile ? undefined : 'Send (Cmd+Enter)'} aria-label={mode === 'plan' ? 'Send as Plan' : 'Send as Build'}>
+          <button className={`btn send ${mode}${mobile ? ' round' : ''}`} onClick={() => void send()} disabled={!text.trim() || busy || Boolean(blocker) || Boolean(run)} title={run ? 'The agent is working. Stop it from the bar at the top.' : mobile ? undefined : 'Send (Cmd+Enter)'} aria-label={mode === 'plan' ? 'Send as Plan' : 'Send as Build'}>
             {!mobile && (busy ? 'Sending…' : mode === 'plan' ? 'Plan' : 'Build')}
             <Icon name="send" size={mobile ? 18 : 15} />
           </button>

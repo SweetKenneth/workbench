@@ -2,8 +2,8 @@
    script fails to load, show what happened and a Reload button instead of a blank screen. */
 /* The chosen look is set before anything paints, so the app never flashes the other theme */
 (function () {
-  var theme = 'dot';
-  try { theme = localStorage.getItem('wb.theme') === 'pop' ? 'pop' : 'dot'; } catch (e) { /* default */ }
+  var theme = 'pop';
+  try { theme = localStorage.getItem('wb.theme') === 'dot' ? 'dot' : 'pop'; } catch (e) { /* default */ }
   document.documentElement.setAttribute('data-theme', theme);
   var meta = document.querySelector('meta[name="theme-color"]');
   if (meta) meta.setAttribute('content', theme === 'dot' ? '#efe9d6' : '#121a4f');

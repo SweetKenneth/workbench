@@ -1,5 +1,6 @@
 // Home: the mascot, one command bar with four intents, the open project and, while the agent
 // works, a live card you can watch. Everything shown is live state; nothing here is decorative data.
+import { plainError, SendNotice, useSendBlocker, type Blocker } from './Readiness';
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { SyncBanner } from './Sync';
 import { get, post } from '../api';
@@ -34,7 +35,7 @@ const REVIEW_PROMPT = 'Review the changes on this branch: what changed, anything
 const AGENT_NAME: Record<string, string> = { claude: 'Claude Code', codex: 'Codex' };
 
 export function Home({ go, openChat }: { go: (screen: MobileScreen) => void; openChat: (prefill?: { text: string; mode: Mode }) => void }) {
-  const { project, projectId, run, runs, messages, runStatusText, git, preview, diagnostics, status, notify, stopRun, models } = useWorkspace();
+  const { project, projectId, run, runs, messages, runStatusText, git, preview, diagnostics, status, stopRun, models } = useWorkspace();
   const [text, setText] = useState('');
   const [intent, setIntent] = useState<Intent>(() => (localStorage.getItem('wb.intent') as Intent) || 'build');
   const [busy, setBusy] = useState(false);
@@ -67,9 +68,13 @@ export function Home({ go, openChat }: { go: (screen: MobileScreen) => void; ope
     area.current?.focus();
   }
 
+  const blocker = useSendBlocker();
+  const [failed, setFailed] = useState<Blocker | null>(null);
+
   async function send() {
-    if (!projectId || !project || !prompt || busy || run) return;
+    if (!projectId || !project || !prompt || busy || run || blocker) return;
     setBusy(true);
+    setFailed(null);
     try {
       await post(`/api/v1/projects/${projectId}/runs`, {
         prompt, mode: chosen.mode, agent: project.settings.agent, model: project.settings.model ?? null, effort: project.settings.effort ?? null, images: [], selection: null,
@@ -77,7 +82,7 @@ export function Home({ go, openChat }: { go: (screen: MobileScreen) => void; ope
       setText('');
       openChat();
     } catch (error) {
-      notify((error as Error).message, 'error');
+      setFailed(plainError((error as Error).message));
     } finally {
       setBusy(false);
     }
@@ -114,12 +119,13 @@ export function Home({ go, openChat }: { go: (screen: MobileScreen) => void; ope
 
         {project ? (
           <>
+            {blocker ? <SendNotice blocker={blocker} /> : failed ? <SendNotice blocker={failed} onDismiss={() => setFailed(null)} /> : null}
             <div className={`command ${chosen.mode}${run ? ' busy' : ''}`}>
               <Icon name="sparkle" size={18} className="command-spark" />
-              <textarea ref={area} rows={text.includes('\n') ? 4 : 1} value={text} onChange={(e) => setText(e.target.value)} onKeyDown={onKey}
+              <textarea ref={area} rows={text.includes('\n') ? 4 : 1} value={text} onChange={(e) => { setText(e.target.value); setFailed(null); }} onKeyDown={onKey}
                 placeholder={run ? 'The agent is working. Watch it below.' : intent === 'fix' && failing ? `Fix the ${failing} error${failing === 1 ? '' : 's'}, or say what’s broken` : chosen.placeholder}
                 disabled={Boolean(run)} aria-label="Command" />
-              <button className="command-send" onClick={() => void send()} disabled={!prompt || busy || Boolean(run)} aria-label={`Send: ${chosen.label}`}>
+              <button className="command-send" onClick={() => void send()} disabled={!prompt || busy || Boolean(run) || Boolean(blocker)} aria-label={`Send: ${chosen.label}`}>
                 <Icon name="send" size={18} />
               </button>
             </div>

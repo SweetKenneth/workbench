@@ -7,9 +7,9 @@ const KEY = 'wb.theme';
 
 export function getTheme(): Theme {
   try {
-    return localStorage.getItem(KEY) === 'pop' ? 'pop' : 'dot';
+    return localStorage.getItem(KEY) === 'dot' ? 'dot' : 'pop';
   } catch {
-    return 'dot';
+    return 'pop';
   }
 }
 

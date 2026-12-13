@@ -156,3 +156,24 @@ body:has(.music-dock) .home-head, body:has(.music-dock) .chat-head, body:has(.mu
 .input-with-btn input { flex: 1; min-width: 0; }
 .input-with-btn .btn { flex: none; }
 @keyframes dialog-in { from { transform: translateY(24px) scale(0.94); opacity: 0; } to { transform: none; opacity: 1; } }
+
+/* Why a message can't be sent (components/Readiness.tsx). Fixed colours, so it stays readable in every look. */
+.send-notice {
+  display: grid;
+  grid-template-columns: 18px 1fr;
+  gap: 4px 10px;
+  align-items: start;
+  margin: 0 0 10px;
+  padding: 12px 14px;
+  background: #fff1f4;
+  color: #4a0716;
+  border: 2px solid #1d1b2e;
+  border-left: 8px solid #d81b45;
+  border-radius: 10px;
+  font: 600 14.5px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+  text-align: left;
+}
+.send-notice > svg { color: #b0102c; margin-top: 2px; }
+.send-notice p { margin: 0; color: #4a0716; }
+.send-notice-actions { grid-column: 2; display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
+.send-notice .btn { font-family: inherit; }
