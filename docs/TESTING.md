@@ -38,8 +38,12 @@ WORKBENCH_DATA_DIR=/tmp/wbtest/gateway-data WORKBENCH_GIT_HOST=file:///tmp/wbtes
 # 4. Suites
 node scripts/test/e2e.mjs
 node scripts/test/e2e-database.mjs <projectId> /tmp/wbtest/db   # needs the fixtures described in the script header
-# GitHub sync with Lovable stood in for by a second clone (11 checks, makes its own throwaway repository)
+# GitHub sync with Lovable stood in for by a second clone (16 checks, makes its own throwaway repository),
+# including the catch-up every run does before the agent starts
 node scripts/test/e2e-sync.mjs
+
+# Requests that used to stop the gateway, file paths outside the project or in .git, compressed assets (6 checks)
+node scripts/test/e2e-hardening.mjs [gatewayUrl] [projectId]
 
 # Auto model choice, repo settings lockdown, knowledge, skills, limit fallback, removal, updates (10 checks).
 # Start the gateway with WORKBENCH_SELF_UPDATE=1, WORKBENCH_UPDATE_STATE_DIR and WORKBENCH_UPDATE_REQUEST

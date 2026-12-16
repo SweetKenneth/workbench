@@ -170,6 +170,7 @@ export function Home({ go, openChat }: { go: (screen: MobileScreen) => void; ope
                 <span className="plate-meta">
                   {git?.mode === 'base' && git.base ? <><Icon name="github" size={13} /> <code>{git.base}</code></> : <><Icon name="branch" size={13} /> <code>{git?.branch ?? '…'}</code></>}
                   {changes > 0 && <span className="plate-count">{changes} {git?.mode === 'base' ? 'to send' : changes === 1 ? 'change' : 'changes'}</span>}
+                  {changes === 0 && git?.mode === 'base' && git.base && git.behind === 0 && !git.merging && <span className="plate-ok">✓ on GitHub</span>}
                 </span>
               </span>
               <span className={`status-chip ${preview.status === 'running' ? 'ok' : preview.status === 'starting' ? 'warm' : ''}`}>

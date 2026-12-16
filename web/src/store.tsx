@@ -317,6 +317,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
             noticeAt.current.set(key, now);
             notify(String(data.text), 'info');
           }
+          // The run first brought in GitHub's latest: show the new state and reload open files
+          if (data.refreshGit) {
+            void refreshGit();
+            setRevision((value) => value + 1);
+          }
           break;
         }
         case 'diagnostics.started':
@@ -350,6 +355,19 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     };
   }, [projectId, refreshGit, refreshPreview, notify]);
 
+  // Low disk: one heads-up per session well before it starts breaking things
+  useEffect(() => {
+    const disk = (status as { disk?: { free: number } | null } | null)?.disk;
+    if (!disk || disk.free >= 3 * 1024 ** 3 || disk.free < 600 * 1024 ** 2) return;
+    try {
+      if (sessionStorage.getItem('wb.diskWarned')) return;
+      sessionStorage.setItem('wb.diskWarned', '1');
+    } catch {
+      /* private mode: warn anyway */
+    }
+    notify(`The server has ${(disk.free / 1024 ** 3).toFixed(1)} GB of disk left. Removing projects you're done with keeps things running smoothly.`, 'info');
+  }, [status, notify]);
+
   // Coming back from Lovable (or anywhere) checks GitHub for new changes
   useEffect(() => {
     if (!projectId) return;
@@ -379,9 +397,13 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     } catch {
       /* private mode */
     }
-    const timer = setInterval(() => void refreshStatus(), 60_000);
-    const slow = setInterval(() => { void refreshAuto(); void refreshUpdate(); }, 10 * 60_000);
-    return () => { clearInterval(timer); clearInterval(slow); };
+    // Checks pause while the app is in the background and catch up the moment it's back
+    const visible = () => document.visibilityState === 'visible';
+    const timer = setInterval(() => visible() && void refreshStatus(), 60_000);
+    const slow = setInterval(() => { if (visible()) { void refreshAuto(); void refreshUpdate(); } }, 10 * 60_000);
+    const back = () => visible() && void refreshStatus();
+    document.addEventListener('visibilitychange', back);
+    return () => { clearInterval(timer); clearInterval(slow); document.removeEventListener('visibilitychange', back); };
   }, [refreshStatus, refreshProjects, refreshModels, refreshAuto, refreshUpdate]);
 
   // Keep the preview URL fresh while it starts

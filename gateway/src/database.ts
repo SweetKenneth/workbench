@@ -27,7 +27,7 @@ import type { IncomingMessage } from 'node:http';
 import { config } from './config.js';
 import { projectDir, readMeta, writeMeta } from './projects.js';
 import { deleteSecret, getSecret, secretInfo, setSecret } from './secrets.js';
-import { HttpError, lastLines, newId, readJsonFile, run, sha256, writeJsonFile } from './util.js';
+import { HttpError, lastLines, newId, readJsonFile, run, sha256, writeJsonFile, safeDecode } from './util.js';
 import { parseToc, planRestore, restoreFull } from './restore.js';
 import { buildRewrites } from './rewrites.js';
 import { vaultSecrets } from './capture.js';
@@ -334,8 +334,8 @@ function filenameFrom(response: Response, url: URL) {
   const disposition = response.headers.get('content-disposition') ?? '';
   const star = /filename\*=(?:UTF-8'')?([^;]+)/i.exec(disposition);
   const plain = /filename="?([^";]+)"?/i.exec(disposition);
-  const fromHeader = star ? decodeURIComponent(star[1].trim()) : plain?.[1];
-  return fromHeader || decodeURIComponent(url.pathname.split('/').pop() || '') || 'download.bin';
+  const fromHeader = star ? safeDecode(star[1].trim()) : plain?.[1];
+  return fromHeader || safeDecode(url.pathname.split('/').pop() || '') || 'download.bin';
 }
 
 function describeNetError(error: unknown): string {

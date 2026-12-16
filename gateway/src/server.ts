@@ -33,6 +33,8 @@ const MIME: Record<string, string> = {
   '.txt': 'text/plain; charset=utf-8',
 };
 
+const COMPRESSED_TYPES = new Set(['.html', '.js', '.css', '.svg', '.json', '.webmanifest', '.txt']);
+
 function securityHeaders(req: http.IncomingMessage, res: http.ServerResponse) {
   const host = String(req.headers.host ?? '').split(':')[0] || 'localhost';
   const frameHosts = [`http://${host}:*`, `https://${host}:*`];
@@ -64,7 +66,18 @@ function securityHeaders(req: http.IncomingMessage, res: http.ServerResponse) {
 
 function serveStatic(req: http.IncomingMessage, res: http.ServerResponse, url: URL) {
   const root = config.webDist;
-  let file = path.resolve(root, `.${decodeURIComponent(url.pathname)}`);
+  let pathname: string;
+  try {
+    pathname = decodeURIComponent(url.pathname);
+  } catch {
+    res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Malformed address');
+    return;
+  }
+  if (pathname.includes('\0')) {
+    res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Malformed address');
+    return;
+  }
+  let file = path.resolve(root, `.${pathname}`);
   if (!file.startsWith(root + path.sep) && file !== root) {
     res.writeHead(400).end();
     return;
@@ -86,36 +99,70 @@ function serveStatic(req: http.IncomingMessage, res: http.ServerResponse, url: U
   }
   const ext = path.extname(file);
   const immutable = file.includes(`${path.sep}assets${path.sep}`);
+  // The build leaves .br and .gz copies of text files (web/scripts/compress.mjs); send the smallest one the browser takes
+  const accepts = String(req.headers['accept-encoding'] ?? '');
+  const encoding = !COMPRESSED_TYPES.has(ext) ? null : /\bbr\b/.test(accepts) && fs.existsSync(`${file}.br`) ? 'br' : /\bgzip\b/.test(accepts) && fs.existsSync(`${file}.gz`) ? 'gzip' : null;
+  const body = encoding ? `${file}.${encoding === 'br' ? 'br' : 'gz'}` : file;
   res.writeHead(200, {
     'Content-Type': MIME[ext] ?? 'application/octet-stream',
     // The page itself is never stored, so a phone always gets the current app after an update
     'Cache-Control': immutable ? 'public, max-age=31536000, immutable' : ext === '.html' ? 'no-store' : 'no-cache',
+    'Content-Length': fs.statSync(body).size,
+    ...(COMPRESSED_TYPES.has(ext) ? { Vary: 'Accept-Encoding' } : {}),
+    ...(encoding ? { 'Content-Encoding': encoding } : {}),
   });
   if (req.method === 'HEAD') {
     res.end();
     return;
   }
-  fs.createReadStream(file).pipe(res);
+  fs.createReadStream(body).on('error', () => res.destroy()).pipe(res);
 }
 
 const server = http.createServer((req, res) => {
-  const url = new URL(req.url ?? '/', 'http://workbench.local');
-  securityHeaders(req, res);
-  if (url.pathname.startsWith('/api/')) {
-    void handleApi(req, res, url);
-    return;
+  // One bad request (a malformed address, a file that vanished mid-read) is answered, logged and
+  // forgotten; it never takes the gateway down for everyone else
+  try {
+    const url = new URL(req.url ?? '/', 'http://workbench.local');
+    securityHeaders(req, res);
+    if (url.pathname.startsWith('/api/')) {
+      handleApi(req, res, url).catch((error) => failed(res, error));
+      return;
+    }
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      res.writeHead(405).end();
+      return;
+    }
+    serveStatic(req, res, url);
+  } catch (error) {
+    failed(res, error);
   }
-  if (req.method !== 'GET' && req.method !== 'HEAD') {
-    res.writeHead(405).end();
-    return;
-  }
-  serveStatic(req, res, url);
 });
+
+function failed(res: http.ServerResponse, error: unknown) {
+  console.error('[gateway] request failed:', error instanceof Error ? error.message : error);
+  if (!res.headersSent) res.writeHead(error instanceof URIError || error instanceof TypeError ? 400 : 500, { 'Content-Type': 'text/plain; charset=utf-8' });
+  res.end();
+}
 
 // No WebSocket endpoints on the main port; refuse upgrades outright
 server.on('upgrade', (req, socket) => {
-  const ok = authenticate(req);
+  let ok = false;
+  try {
+    ok = Boolean(authenticate(req));
+  } catch {
+    /* unreadable credentials count as none */
+  }
   socket.end(`HTTP/1.1 ${ok ? '404 Not Found' : '401 Unauthorized'}\r\nConnection: close\r\n\r\n`);
+});
+
+// A promise someone forgot to handle is a bug to log, not a reason to drop every open session
+process.on('unhandledRejection', (reason) => {
+  console.error('[gateway] unhandled rejection:', reason instanceof Error ? reason.stack ?? reason.message : reason);
+  try {
+    audit({ action: 'gateway.unhandled_rejection', outcome: 'failed', actor: 'system', detail: { message: String(reason instanceof Error ? reason.message : reason).slice(0, 300) } });
+  } catch {
+    /* the log line above is enough */
+  }
 });
 
 server.headersTimeout = 30_000;
@@ -145,7 +192,15 @@ function sweepGitLocks() {
   }
 }
 
-setInterval(() => void checkEngine().then(sweepGitLocks), 30_000).unref();
+// Every 30 seconds while the engine is up; every 3 while it's starting (after an update), so the
+// app is usable the moment the engine is, not up to half a minute later
+function watchEngine() {
+  checkEngine()
+    .then(sweepGitLocks)
+    .catch(() => undefined)
+    .finally(() => setTimeout(watchEngine, engineHealth().ok ? 30_000 : 3_000).unref());
+}
+setTimeout(watchEngine, 3_000).unref();
 
 function shutdown() {
   closeAllPreviewProxies();

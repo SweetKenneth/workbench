@@ -242,6 +242,14 @@ async function main() {
   assert.match(protectedSend.error, /Pull request/);
   pass('branch protection on main is explained with the way forward');
 
+  // 8b. A token that can't write to the repository: said plainly, nothing sent, no retry loop
+  fs.writeFileSync(`${remote}/hooks/pre-receive`, '#!/bin/sh\necho "remote: Permission to kenneth/repo.git denied to someone-else." >&2\nexit 1\n', { mode: 0o755 });
+  const deniedSend = await send();
+  fs.rmSync(`${remote}/hooks/pre-receive`);
+  assert.equal(deniedSend.errorCode, 'push_denied', JSON.stringify(deniedSend));
+  assert.match(deniedSend.error, /Contents: Read and write/);
+  pass('a token without write access is named as the problem, with the fix');
+
   // 9. Pull request mode still works the old way, and switching back is one call
   status = await ok('PUT', `/api/v1/projects/${P}/git/mode`, { mode: 'branch' });
   assert.equal(status.mode, 'branch');
@@ -264,6 +272,52 @@ async function main() {
   assert.match(git(dir, 'branch', '--show-current'), /^wb\//);
   assert.equal(git(dir, 'rev-parse', 'main'), remoteMain(), 'local main itself never gets agent commits');
   pass('build on main starts a working branch automatically');
+
+  // 11. Coming back from Lovable without opening Ship first: the next run starts from Lovable's edit
+  assert.equal((await send()).status, 'succeeded');
+  const fromLovable3 = lovable('src/beforeRun.ts', 'export const beforeRun = 1\n', 'Lovable: add beforeRun');
+  await scenario([{ tool: 'Write', input: { file_path: `${dir}/src/afterCatchUp.ts`, content: 'export const afterCatchUp = 1\n' } }], 'Added afterCatchUp.');
+  const catchUp = await ok('POST', `/api/v1/projects/${P}/runs`, { prompt: 'Add afterCatchUp', mode: 'build', agent: 'claude' });
+  const caughtUpNotice = await waitFor(() => stream.events.find((e) => e.type === 'run.notice' && e.data?.runId === catchUp.run.id), 30_000, 'catch-up notice');
+  assert.match(caughtUpNotice.data.text, /Brought in 1 new change from GitHub first/);
+  assert.equal(caughtUpNotice.data.refreshGit, true);
+  assert.equal(catchUp.run.headBefore, fromLovable3, 'the agent started on Lovable\'s commit');
+  await waitFor(() => stream.events.find((e) => e.type === 'run.finished' && e.data?.run?.id === catchUp.run.id), 180_000, 'catch-up run');
+  const fastSend = await send();
+  assert.equal(fastSend.status, 'succeeded', fastSend.error);
+  assert.equal(fastSend.result.merged, 0, 'nothing left to combine when sending');
+  assert.ok(git(remote, 'ls-tree', '--name-only', '-r', 'main').includes('src/afterCatchUp.ts'));
+  pass('a run catches up with GitHub first: Lovable\'s edit is in before the agent starts, Send is a plain fast-forward');
+
+  // 12. Unsent work here plus a Lovable edit to other files: combined before the run, nothing to decide
+  commitHere('src/hereFirst.ts', 'export const hereFirst = 1\n', 'AI checkpoint: hereFirst');
+  const fromLovable4 = lovable('src/lovableFirst.ts', 'export const lovableFirst = 1\n', 'Lovable: lovableFirst');
+  await scenario([{ tool: 'Write', input: { file_path: `${dir}/src/duringRun.ts`, content: 'export const duringRun = 1\n' } }], 'Added duringRun.');
+  const combinedRun = await ok('POST', `/api/v1/projects/${P}/runs`, { prompt: 'Add duringRun', mode: 'build', agent: 'claude' });
+  const combinedNotice = await waitFor(() => stream.events.find((e) => e.type === 'run.notice' && e.data?.runId === combinedRun.run.id), 30_000, 'combine notice');
+  assert.match(combinedNotice.data.text, /Combined 1 new change from GitHub with your work first/);
+  await waitFor(() => stream.events.find((e) => e.type === 'run.finished' && e.data?.run?.id === combinedRun.run.id), 180_000, 'combined run');
+  execFileSync('git', ['-C', dir, 'merge-base', '--is-ancestor', fromLovable4, 'HEAD']);
+  const combinedFiles = await send();
+  assert.equal(combinedFiles.status, 'succeeded', combinedFiles.error);
+  assert.equal(combinedFiles.result.merged, 0);
+  const onMain = git(remote, 'ls-tree', '--name-only', '-r', 'main');
+  assert.ok(['src/hereFirst.ts', 'src/lovableFirst.ts', 'src/duringRun.ts'].every((file) => onMain.includes(file)));
+  pass('unsent work and a Lovable edit to other files are combined before the run, then sent without a second merge');
+
+  // 13. Overlapping edits: the run still goes ahead, nothing is merged, Ship shows the conflict
+  const app3 = fs.readFileSync(`${dir}/src/App.tsx`, 'utf8');
+  commitHere('src/App.tsx', `${app3}\n// workspace line\n`, 'AI checkpoint: workspace line');
+  lovable('src/App.tsx', `${app3}\n// lovable line\n`, 'Lovable: lovable line');
+  const before13 = git(dir, 'rev-parse', 'HEAD');
+  await scenario([], 'Nothing to change.');
+  const overlapRun = await ok('POST', `/api/v1/projects/${P}/runs`, { prompt: 'Look around', mode: 'plan', agent: 'claude' });
+  const overlapNotice = await waitFor(() => stream.events.find((e) => e.type === 'run.notice' && e.data?.runId === overlapRun.run.id), 30_000, 'overlap notice');
+  assert.match(overlapNotice.data.text, /overlap work here \(src\/App\.tsx\)/);
+  assert.equal(overlapRun.run.headBefore, before13, 'nothing merged when files overlap');
+  await waitFor(() => stream.events.find((e) => e.type === 'run.finished' && e.data?.run?.id === overlapRun.run.id), 180_000, 'overlap run');
+  assert.deepEqual((await ok('POST', `/api/v1/projects/${P}/git/fetch`)).conflicts, ['src/App.tsx']);
+  pass('overlapping edits are left for the Ship screen: the run goes ahead and nothing is merged behind your back');
 
   stream.close();
   console.log(`\n${passed} sync checks passed`);

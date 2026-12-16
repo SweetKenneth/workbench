@@ -26,7 +26,7 @@ let last: { seq: number; hash: string } | null = null;
 function tail(): { seq: number; hash: string } {
   if (last) return last;
   try {
-    const lines = fs.readFileSync(file(), 'utf8').trim().split('\n').filter(Boolean);
+    const lines = recentLines(64 * 1024);
     const entry = lines.length ? (JSON.parse(lines[lines.length - 1]) as AuditEntry) : null;
     last = entry ? { seq: entry.seq, hash: entry.hash } : { seq: 0, hash: 'genesis' };
   } catch {
@@ -71,9 +71,25 @@ export function audit(input: Omit<AuditEntry, 'seq' | 'at' | 'prev' | 'hash' | '
   return entry;
 }
 
+/** The last whole lines of the log within `bytes` of its end, so reading recent entries stays quick however long the log gets */
+function recentLines(bytes: number): string[] {
+  const fd = fs.openSync(file(), 'r');
+  try {
+    const size = fs.fstatSync(fd).size;
+    const start = Math.max(0, size - bytes);
+    const buffer = Buffer.alloc(size - start);
+    fs.readSync(fd, buffer, 0, buffer.length, start);
+    const lines = buffer.toString('utf8').split('\n');
+    if (start > 0) lines.shift(); // the first line is cut off
+    return lines.filter((line) => line.trim());
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 export function readAudit(options: { projectId?: string; limit?: number } = {}): AuditEntry[] {
   try {
-    const lines = fs.readFileSync(file(), 'utf8').trim().split('\n').filter(Boolean);
+    const lines = recentLines(options.projectId ? 8 * 1024 * 1024 : 2 * 1024 * 1024);
     const entries = lines.map((line) => JSON.parse(line) as AuditEntry);
     const filtered = options.projectId ? entries.filter((entry) => entry.projectId === options.projectId) : entries;
     return filtered.slice(-(options.limit ?? 200)).reverse();
@@ -82,18 +98,45 @@ export function readAudit(options: { projectId?: string; limit?: number } = {}):
   }
 }
 
-export function verifyAudit(): { ok: boolean; entries: number; brokenAt?: number } {
+/** How far the chain has been checked: the first `size` bytes are intact and end at `prev` */
+let checked: { size: number; prev: string; entries: number; fullAt: number } | null = null;
+const FULL_CHECK_MS = 10 * 60_000;
+
+/**
+ * Checks the hash chain. The status poll calls this every minute, so between full checks
+ * (every 10 minutes, and whenever `full` is asked for) only entries added since the last check
+ * are read; the cost no longer grows with the size of the log.
+ */
+export function verifyAudit(options: { full?: boolean } = {}): { ok: boolean; entries: number; brokenAt?: number } {
+  let fd: number | null = null;
   try {
-    const lines = fs.readFileSync(file(), 'utf8').trim().split('\n').filter(Boolean);
-    let prev = 'genesis';
-    for (const line of lines) {
+    fd = fs.openSync(file(), 'r');
+    const size = fs.fstatSync(fd).size;
+    const resume = !options.full && checked && size >= checked.size && Date.now() - checked.fullAt < FULL_CHECK_MS ? checked : null;
+    if (resume && size === resume.size) return { ok: true, entries: resume.entries };
+    const start = resume?.size ?? 0;
+    let prev = resume?.prev ?? 'genesis';
+    let entries = resume?.entries ?? 0;
+    const buffer = Buffer.alloc(size - start);
+    fs.readSync(fd, buffer, 0, buffer.length, start);
+    // Whole lines only: an entry being written right now is checked next time
+    const end = buffer.lastIndexOf(0x0a) + 1;
+    for (const line of buffer.subarray(0, end).toString('utf8').split('\n')) {
+      if (!line.trim()) continue;
       const entry = JSON.parse(line) as AuditEntry;
       const { hash, ...body } = entry;
-      if (entry.prev !== prev || sha256(JSON.stringify(body)) !== hash) return { ok: false, entries: lines.length, brokenAt: entry.seq };
+      if (entry.prev !== prev || sha256(JSON.stringify(body)) !== hash) {
+        checked = null;
+        return { ok: false, entries: entries + 1, brokenAt: entry.seq };
+      }
       prev = hash;
+      entries += 1;
     }
-    return { ok: true, entries: lines.length };
+    checked = { size: start + end, prev, entries, fullAt: resume?.fullAt ?? Date.now() };
+    return { ok: true, entries };
   } catch {
     return { ok: true, entries: 0 };
+  } finally {
+    if (fd !== null) fs.closeSync(fd);
   }
 }

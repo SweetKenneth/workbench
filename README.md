@@ -61,6 +61,7 @@ Every feature is labelled in [docs/STATUS.md](docs/STATUS.md) as connected and t
 
 - [docs/SERVER.md](docs/SERVER.md): one-command install on an Ubuntu cloud server, shared safely with other jobs
 - [docs/SETUP.md](docs/SETUP.md): running it on a persistent machine, Tailscale, the iPhone home screen, agent sign-in
+- [docs/LOVABLE.md](docs/LOVABLE.md): working on the same project in Command Handler and Lovable without the two drifting apart
 - [docs/SECURITY.md](docs/SECURITY.md): threat model and every control in place
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how the pieces fit, and where planner and builder agents plug in later
 - [docs/API.md](docs/API.md) and [docs/openapi.yaml](docs/openapi.yaml): the authenticated API

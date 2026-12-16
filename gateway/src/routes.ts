@@ -10,7 +10,7 @@ import { assertSameOriginWrite, authenticate, listSessions, login, logout, owner
 import { audit, readAudit, verifyAudit } from './audit.js';
 import { consumeApproval, requestApproval } from './approvals.js';
 import { checkEngine, engine, engineHealth, engineRequest } from './engine.js';
-import { subscribe } from './events.js';
+import { emit, subscribe } from './events.js';
 import { getJob, isJobRunning, listJobs, startJob } from './jobs.js';
 import { assertNoMerge, branchStatus, diffAgainst, fetchBase, filesWithConflictMarks, git, gitOk, isProtectedBranch, mergeBase, mergeInProgress, predictConflicts, pushHeadToBase, pushWorkingBranch, currentBranch, saveLooseChanges, startMergeForAgent } from './git.js';
 import { githubToken, githubUser, isBranchProtected, listRepos, openPullRequest } from './github.js';
@@ -77,8 +77,19 @@ route('GET', '/api/v1/system/status', async () => {
     governance: governanceInfo(),
     limits: { runMaxMinutes: config.runMaxMinutes, autoRepairDefault: config.autoRepairDefault, workingBranchPrefix: config.workingBranchPrefix, protectedBranches: config.protectedBranches },
     audit: verifyAudit(),
+    disk: diskSpace(),
   };
 });
+
+/** Free space where projects live; full disks make git, installs and builds fail in confusing ways */
+function diskSpace(): { free: number; total: number } | null {
+  try {
+    const stats = fs.statfsSync(engineHealth().projectsDir || config.dataDir);
+    return { free: stats.bavail * stats.bsize, total: stats.blocks * stats.bsize };
+  } catch {
+    return null;
+  }
+}
 
 /* ---------------------------------------------------------------- updates */
 
@@ -226,7 +237,7 @@ route('POST', '/api/v1/settings/sessions/revoke-all', () => {
   return { revoked: count };
 });
 
-route('GET', '/api/v1/audit', ({ query }) => ({ entries: readAudit({ projectId: query.get('projectId') ?? undefined, limit: Math.min(Number(query.get('limit')) || 100, 500) }), chain: verifyAudit() }));
+route('GET', '/api/v1/audit', ({ query }) => ({ entries: readAudit({ projectId: query.get('projectId') ?? undefined, limit: Math.min(Number(query.get('limit')) || 100, 500) }), chain: verifyAudit({ full: true }) }));
 route('GET', '/api/v1/governance', () => governanceInfo());
 
 /* ------------------------------------------------------------------ GitHub */
@@ -437,7 +448,9 @@ route('POST', '/api/v1/projects/:id/runs', async (ctx) => {
   } : null;
   const prompt = str(body.prompt, 'prompt', { max: 40_000 });
   writeMeta({ ...meta, settings: { ...meta.settings, agent, model, effort } });
+  const caughtUp = await catchUpWithGitHub(id);
   const run = await startRun(id, { prompt, mode: mode as RunMode, agent, model, effort, images, selection });
+  if (caughtUp) emit(id, 'run.notice', { runId: run.id, text: caughtUp.text, refreshGit: caughtUp.changed });
   return { run };
 });
 route('GET', '/api/v1/projects/:id/runs', (ctx) => ({ runs: listRuns(pid(ctx)), active: activeRun(pid(ctx)) }));
@@ -496,12 +509,23 @@ route('GET', '/api/v1/projects/:id/events', (ctx) => {
 /* ------------------------------------------------------------------- files */
 
 route('GET', '/api/v1/projects/:id/tree', (ctx) => engine(`/api/repo/${pid(ctx)}/tree`, { query: { dir: ctx.query.get('dir') ?? undefined, path: ctx.query.get('path') ?? undefined, depth: ctx.query.get('depth') ?? undefined } }));
-route('GET', '/api/v1/projects/:id/file', (ctx) => engine(`/api/repo/${pid(ctx)}/file`, { query: { path: str(ctx.query.get('path'), 'path', { max: 500 }) } }));
+/** A path inside the project, written the one way git and the engine both understand. Nothing
+    outside the project and nothing in .git (where a hook would run on the next commit). */
+function repoPath(raw: unknown): string {
+  const text = str(raw, 'path', { max: 500 }).replace(/\\/g, '/');
+  const clean = path.posix.normalize(text).replace(/^(\.\/)+/, '');
+  if (!clean || clean === '.' || clean.includes('\0') || clean.startsWith('/') || clean === '..' || clean.startsWith('../')) {
+    throw new HttpError(400, 'That file is outside the project.', 'bad_path');
+  }
+  if (clean.split('/').some((part) => part.toLowerCase() === '.git')) throw new HttpError(403, "Files inside .git can't be opened or changed here.", 'forbidden');
+  return clean;
+}
+
+route('GET', '/api/v1/projects/:id/file', (ctx) => engine(`/api/repo/${pid(ctx)}/file`, { query: { path: repoPath(ctx.query.get('path')) } }));
 route('PUT', '/api/v1/projects/:id/file', async (ctx) => {
   const id = pid(ctx);
   const body = await readJson(ctx.req, 8 * 1024 * 1024);
-  const filePath = str(body.path, 'path', { max: 500 });
-  if (/^\.git(\/|$)/.test(filePath)) throw new HttpError(403, 'Editing .git is not allowed', 'forbidden');
+  const filePath = repoPath(body.path);
   if (typeof body.content !== 'string') throw new HttpError(400, 'content must be text', 'invalid');
   if (activeRun(id)) throw new HttpError(409, 'An agent is running. Save after it finishes so its checkpoint stays clean.', 'busy');
   const result = await engine(`/api/repo/${id}/file`, { method: 'PUT', query: { path: filePath }, body: { content: body.content, path: filePath } });
@@ -548,12 +572,74 @@ route('GET', '/api/v1/projects/:id/search', (ctx) => engine(`/api/repo/${pid(ctx
 
 /* --------------------------------------------------------------------- git */
 
+const fetchWarnedAt = new Map<string, number>();
+
+/**
+ * Before each run the agent should start from GitHub's latest base branch, Lovable's edits
+ * included, so the two never drift apart. Fast-forwards when nothing here is unsent; when both
+ * sides have work and git says nothing overlaps, combines them the same way Get latest does.
+ * Overlaps are left alone (the Ship screen handles them) and nothing is ever pushed. Returns a
+ * line for the owner, or null when there was nothing to say.
+ */
+async function catchUpWithGitHub(id: string): Promise<{ text: string; changed: boolean } | null> {
+  const meta = readMeta(id);
+  if (meta.source !== 'github' || !meta.repo || activeRun(id) || isJobRunning(syncKey(id))) return null;
+  const base = meta.baseBranch ?? meta.repo.defaultBranch;
+  if (!base) return null;
+  const dir = projectDir(id);
+  try {
+    // The engine may still be writing the last run's checkpoint; never git underneath it
+    const busy = await engine<{ hasActiveRequests?: boolean }>(`/api/chat/${id}/requests/active`).catch(() => null);
+    if (busy?.hasActiveRequests || (await mergeInProgress(dir))) return null;
+    try {
+      await fetchBase(dir, base, githubToken(), 20_000);
+      lastFetched.set(id, Date.now());
+    } catch (error) {
+      if (Date.now() - (fetchWarnedAt.get(id) ?? 0) < 10 * 60_000) return null;
+      fetchWarnedAt.set(id, Date.now());
+      return { text: `Couldn't check GitHub for newer changes, so this run works from what's here. ${githubProblem(error)}`, changed: false };
+    }
+    const status = await branchStatus(dir, base, meta.repo.defaultBranch);
+    if (status.behind === 0) return null;
+    const count = `${status.behind} new ${status.behind === 1 ? 'change' : 'changes'}`;
+    const packages = (merged: { packagesChanged: boolean }) => (merged.packagesChanged ? ' New packages came in, so restart the preview to install them.' : '');
+    if (status.ahead === 0 && status.uncommitted.length === 0) {
+      const merged = await mergeBase(dir, base);
+      audit({ action: 'git.pull', projectId: id, outcome: 'ok', detail: { automatic: true, beforeRun: true, merged: merged.merged, head: merged.head } });
+      return { text: `Brought in ${count} from GitHub first, so this builds on the latest ${base}.${packages(merged)}`, changed: true };
+    }
+    await saveLooseChanges(dir, 'Save workspace changes before getting the latest');
+    const conflicts = await predictConflicts(dir, base);
+    if (conflicts === null || conflicts.length) {
+      const files = conflicts?.length ? ` (${conflicts.slice(0, 2).join(', ')}${conflicts.length > 2 ? ` and ${conflicts.length - 2} more` : ''})` : '';
+      return { text: `GitHub has ${count} that overlap work here${files}. This run goes ahead; combine them on the Ship screen before you send.`, changed: false };
+    }
+    const merged = await mergeBase(dir, base);
+    audit({ action: 'git.pull', projectId: id, outcome: 'ok', detail: { automatic: true, beforeRun: true, combined: true, merged: merged.merged, head: merged.head } });
+    return { text: `Combined ${count} from GitHub with your work first (nothing overlapped), so this builds on the latest ${base}.${packages(merged)}`, changed: true };
+  } catch (error) {
+    // A catch-up that can't finish never blocks the run; Get latest explains the details
+    console.warn('[gateway] catch-up before run skipped:', (error as Error).message);
+    return null;
+  }
+}
+
 /* GitHub sync. Get latest merges the base branch in; Send pushes straight to the base branch
    (the default, like Lovable) or, for projects set to pull requests, pushes the working branch.
    Never forced, never automatic to GitHub: the only automatic step is a fast-forward pull when
    the workspace has nothing of its own that could be lost. */
 
 const lastFetched = new Map<string, number>();
+
+/** Why talking to GitHub failed, in words the owner can act on */
+function githubProblem(error: unknown): string {
+  const text = error instanceof Error ? error.message : String(error);
+  if (/Authentication failed|could not read Username|terminal prompts disabled|returned error: 40[13]|Permission .* denied|Repository not found/i.test(text)) {
+    return "GitHub didn't accept the saved token, or the token can't see this repository. Check GitHub in Connections.";
+  }
+  if (/timed out/i.test(text)) return 'GitHub took too long to answer. Try again in a moment.';
+  return 'Could not reach GitHub just now.';
+}
 const shipMode = (meta: ReturnType<typeof readMeta>): 'base' | 'branch' => (meta.shipTo === 'branch' ? 'branch' : 'base');
 const syncKey = (id: string) => `sync:${id}`;
 
@@ -575,8 +661,8 @@ async function syncStatus(id: string, refresh: boolean) {
       try {
         await fetchBase(dir, base, githubToken());
         lastFetched.set(id, Date.now());
-      } catch {
-        fetchError = 'Could not reach GitHub just now.';
+      } catch (error) {
+        fetchError = githubProblem(error);
       }
       if (!fetchError && !activeRun(id)) {
         const before = await branchStatus(dir, base, meta.repo.defaultBranch);
@@ -770,6 +856,7 @@ route('POST', '/api/v1/projects/:id/git/push', async (ctx) => {
         return { mode, base, sent: ahead, merged, head, url: `${meta.repo!.htmlUrl}/commits/${encodeURIComponent(base)}` };
       }
       if (pushed.reason === 'protected') throw new HttpError(409, `GitHub only takes pull requests on ${base} for this repository (branch protection is on). Switch Send to "Pull request" on the Ship screen.`, 'base_protected');
+      if (pushed.reason === 'denied') throw new HttpError(403, "GitHub didn't let the saved token write to this repository. In Connections, use a GitHub token with Contents: Read and write for it. Nothing was sent.", 'push_denied');
       if (pushed.reason === 'failed') throw new HttpError(502, `Send failed: ${pushed.message} (full output in Logs)`, 'push_failed');
     }
     throw new HttpError(409, `GitHub kept changing while sending. Nothing was overwritten. Try again in a minute.`, 'push_rejected');
@@ -1150,7 +1237,13 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse, url: 
       const match = candidate.pattern.exec(url.pathname);
       if (!match) continue;
       const params: Record<string, string> = {};
-      candidate.keys.forEach((key, index) => (params[key] = decodeURIComponent(match[index + 1])));
+      candidate.keys.forEach((key, index) => {
+        try {
+          params[key] = decodeURIComponent(match[index + 1]);
+        } catch {
+          throw new HttpError(400, 'Malformed address', 'bad_path');
+        }
+      });
       const result = await candidate.handler({ req, res, params, query: url.searchParams, principal });
       if (!candidate.raw || result !== undefined) {
         if (!res.headersSent) sendJson(res, 200, result ?? { ok: true });

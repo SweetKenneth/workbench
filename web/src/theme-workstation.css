@@ -760,3 +760,4 @@
   .ws-boot-face, .ws-boot-foot { opacity: 1; }
   .ws-power { background: #2fd15a; }
 }
+[data-theme="workstation"] .sync-ok { font-weight: 650; }

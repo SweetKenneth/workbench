@@ -51,6 +51,12 @@ export function requireEngine(): void {
   if (!health.ok) throw new HttpError(503, health.error ?? 'Engine is not ready', 'engine_unavailable');
 }
 
+/** Like requireEngine, but a stale "not ready" (the engine was still starting after an update) is checked again first */
+export async function ensureEngine(): Promise<void> {
+  if (!health.ok && Date.now() - Date.parse(health.checkedAt) > 2000) await checkEngine();
+  requireEngine();
+}
+
 export async function engineRequest(
   path: string,
   init: { method?: string; body?: unknown; timeoutMs?: number; query?: Record<string, string | undefined> } = {},
@@ -86,7 +92,7 @@ export async function engine<T = unknown>(
   path: string,
   init: Parameters<typeof engineRequest>[1] = {},
 ): Promise<T> {
-  requireEngine();
+  await ensureEngine();
   const { status, body } = await engineRequest(path, init);
   const record = body && typeof body === 'object' ? (body as Record<string, unknown>) : null;
   if (status >= 400 || record?.success === false) {

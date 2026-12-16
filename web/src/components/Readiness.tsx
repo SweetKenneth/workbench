@@ -45,6 +45,14 @@ export function useSendBlocker(): Blocker | null {
   if (!status || !project) return null;
   const engine = status.engine as { ok?: boolean; error?: string } | undefined;
   if (engine && engine.ok === false) return plainError(engine.error ?? 'Engine is not ready');
+  // A full disk makes every save, install and commit fail in confusing ways: say so before sending
+  const disk = (status as { disk?: { free: number } | null }).disk;
+  if (disk && disk.free < 600 * 1024 * 1024) {
+    return {
+      message: `The server's disk is almost full (${Math.max(0, Math.round(disk.free / 1024 / 1024))} MB left), so the agent couldn't save its work. Remove projects you're done with to free space.`,
+      action: { label: 'Open Projects', screen: 'projects' },
+    };
+  }
   const agent = project.settings.agent ?? 'claude';
   const auth = status.agents?.[agent] as { signedIn?: boolean; error?: string } | undefined;
   if (auth && auth.signedIn === false) {

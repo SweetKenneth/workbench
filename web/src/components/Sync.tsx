@@ -86,7 +86,7 @@ export function useSync() {
           if (job.status === 'succeeded') {
             const result = job.result ?? {};
             if (result.mode === 'branch') notify(`⬆️ Pushed ${result.branch}. Open a pull request on Ship.`, 'success');
-            else notify(result.sent ? `⬆️ Sent ${changes(result.sent)} to ${base}${result.merged ? `, after bringing in ${result.merged} from GitHub` : ''}` : `✓ GitHub's ${base} already has everything`, 'success');
+            else notify(result.sent ? `⬆️ Sent ${changes(result.sent)} to ${base}${result.merged ? `, after bringing in ${result.merged} from GitHub` : ''}. Lovable picks it up in a moment.` : `✓ GitHub's ${base} already has everything`, 'success');
           }
         },
       });
@@ -236,7 +236,11 @@ export function SyncCard({ children }: { children?: React.ReactNode }) {
           <span className="sync-label">{mode === 'base' ? 'ready to send' : 'not on GitHub yet'}{unsaved ? `, plus ${unsaved} unsaved ${unsaved === 1 ? 'file' : 'files'}` : ''}</span>
         </div>
       </div>
-      {inSync && <p className="sync-ok">✓ In step with {base} on GitHub</p>}
+      {inSync ? (
+        <p className="sync-ok">✓ GitHub's {base} has everything here.{mode === 'base' ? ' Safe to switch to Lovable: give it a moment to pull this in before you prompt there.' : ''}</p>
+      ) : mode === 'base' && git && !git.merging && (toSend > 0 || unsaved > 0) ? (
+        <p className="sync-hint">Send before you switch to Lovable, so it picks up from this work.</p>
+      ) : null}
 
       <div className="sync-actions">
         <button className="btn" disabled={!sync.canPull} onClick={() => void sync.pull()}>
@@ -265,7 +269,7 @@ export function SyncCard({ children }: { children?: React.ReactNode }) {
       </div>
       <p className="muted small">
         {mode === 'base'
-          ? `Get latest brings in what changed on GitHub, like Lovable edits. Send puts your work straight on ${base}, so Lovable sees it too. Nothing on GitHub is ever overwritten.`
+          ? `Each run starts from GitHub's latest ${base}, Lovable edits included. Send puts your work straight on ${base}, so Lovable sees it too. Nothing on GitHub is ever overwritten.`
           : `Pushes go to a working branch and ${base} changes only when you merge the pull request on GitHub.`}
       </p>
 
@@ -292,7 +296,7 @@ export function SyncBanner({ compact }: { compact?: boolean }) {
   } else if (behind > 0 && !sync.run) {
     body = <><span>⬇️ GitHub has {changes(behind)} you don't have yet.</span><button className="btn small primary" disabled={!sync.canPull} onClick={() => void sync.pull()}>{busy === 'pull' ? 'Getting…' : 'Get them'}</button></>;
   } else if (!compact && toSend > 0 && !sync.run && githubConnected && mode === 'base') {
-    body = <><span>⬆️ {changes(toSend)} ready for GitHub.</span><button className="btn small primary" disabled={!sync.canSend} onClick={() => void sync.send()}>{busy === 'send' ? 'Sending…' : `Send to ${base}`}</button></>;
+    body = <><span>⬆️ {changes(toSend)} not on GitHub yet.</span><button className="btn small primary" disabled={!sync.canSend} onClick={() => void sync.send()}>{busy === 'send' ? 'Sending…' : `Send to ${base}`}</button></>;
   }
   if (!body) return null;
   return (

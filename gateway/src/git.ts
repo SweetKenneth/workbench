@@ -4,10 +4,11 @@
  * Rules enforced here, not in the UI:
  *  - credentials reach git through GIT_ASKPASS from the environment, never in a
  *    URL, an argument or .git/config;
- *  - pushes are plain fast-forward pushes of a working branch; there is no force
- *    option anywhere in this file;
- *  - protected branches (the repository's default branch, configured names and
- *    anything GitHub marks protected) are never pushed to.
+ *  - every push is a plain fast-forward push; there is no force option anywhere in
+ *    this file, so nothing on GitHub is ever overwritten;
+ *  - Send to <base> (pushHeadToBase) is the only push to the base branch, and it
+ *    happens only after the owner approves it; pushes for pull requests
+ *    (pushWorkingBranch) only ever go to working branches, never to protected ones.
  */
 
 import crypto from 'node:crypto';
@@ -53,7 +54,8 @@ function gitEnv(token?: string | null): NodeJS.ProcessEnv {
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function runGit(cwd: string, args: string[], opts: { token?: string | null; timeoutMs?: number; onLine?: (line: string) => void }): Promise<RunResult> {
-  const base = opts.token ? ['-c', 'credential.helper=', '-c', 'core.askPass='] : [];
+  // core.fsmonitor in a repository's config would run a program on every status check; it is never needed here
+  const base = ['-c', 'core.fsmonitor=false', ...(opts.token ? ['-c', 'credential.helper=', '-c', 'core.askPass='] : [])];
   // core.askPass is cleared so GIT_ASKPASS from the environment wins
   return run('git', [...base, ...args], {
     cwd,
@@ -276,8 +278,8 @@ export async function saveLooseChanges(cwd: string, message: string): Promise<st
   return files;
 }
 
-export async function fetchBase(cwd: string, base: string, token: string | null): Promise<void> {
-  await gitOk(cwd, ['fetch', '--quiet', '--no-tags', 'origin', `+refs/heads/${base}:refs/remotes/origin/${base}`], { token, timeoutMs: 180_000 });
+export async function fetchBase(cwd: string, base: string, token: string | null, timeoutMs = 180_000): Promise<void> {
+  await gitOk(cwd, ['fetch', '--quiet', '--no-tags', 'origin', `+refs/heads/${base}:refs/remotes/origin/${base}`], { token, timeoutMs });
 }
 
 export interface MergeResult {
@@ -333,12 +335,14 @@ export async function mergeBase(cwd: string, base: string, log: (line: string) =
  * Sends the current commit straight to <base> on GitHub. Plain push only: if GitHub moved on in
  * the meantime the push is refused and nothing is overwritten (the caller merges and tries again).
  */
-export async function pushHeadToBase(cwd: string, base: string, token: string | null, onLine?: (line: string) => void): Promise<{ ok: true } | { ok: false; reason: 'moved' | 'protected' | 'failed'; message: string }> {
+export async function pushHeadToBase(cwd: string, base: string, token: string | null, onLine?: (line: string) => void): Promise<{ ok: true } | { ok: false; reason: 'moved' | 'protected' | 'denied' | 'failed'; message: string }> {
   if (!BRANCH_NAME.test(base)) throw new HttpError(409, `Unsafe branch name: ${base}`, 'bad_branch');
   const result = await git(cwd, ['push', '--porcelain', 'origin', `HEAD:refs/heads/${base}`], { token, timeoutMs: 180_000, onLine });
   if (result.code === 0) return { ok: true };
   const output = scrub(lastLines(`${result.stdout}\n${result.stderr}`, 12));
   if (/protected branch|GH006|required status check|pull request/i.test(output)) return { ok: false, reason: 'protected', message: output };
+  // Checked before "rejected": a refused token can show up as "remote rejected" too
+  if (/Permission to .* denied|returned error: 403|Authentication failed|could not read Username|Write access to repository not granted/i.test(output)) return { ok: false, reason: 'denied', message: output };
   if (/rejected|non-fast-forward|fetch first/i.test(output)) return { ok: false, reason: 'moved', message: output };
   return { ok: false, reason: 'failed', message: output.split('\n').filter((line) => /error|fatal|denied|not found|could not/i.test(line)).slice(-2).join(' ') || output.split('\n').slice(-1)[0] };
 }

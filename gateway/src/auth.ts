@@ -15,7 +15,7 @@ import path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { config } from './config.js';
 import { audit } from './audit.js';
-import { HttpError, readJsonFile, sha256, writeJsonFile } from './util.js';
+import { HttpError, readJsonFile, safeDecode, sha256, writeJsonFile } from './util.js';
 
 export const COOKIE = 'wb_session';
 const ownerFile = () => path.join(config.dataDir, 'owner.json');
@@ -101,7 +101,7 @@ export function parseCookies(header: string | undefined): Record<string, string>
   for (const part of (header ?? '').split(';')) {
     const index = part.indexOf('=');
     if (index === -1) continue;
-    out[part.slice(0, index).trim()] = decodeURIComponent(part.slice(index + 1).trim());
+    out[part.slice(0, index).trim()] = safeDecode(part.slice(index + 1).trim());
   }
   return out;
 }

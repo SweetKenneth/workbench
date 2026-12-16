@@ -66,6 +66,15 @@ export function str(value: unknown, field: string, opts: { max?: number; optiona
   return trimmed;
 }
 
+/** decodeURIComponent that never throws: malformed input (a stray % in a cookie or URL) comes back as is */
+export function safeDecode(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
 export const newId = (prefix: string) => `${prefix}_${crypto.randomBytes(9).toString('base64url')}`;
 
 export const sha256 = (input: string | Buffer) => crypto.createHash('sha256').update(input).digest('hex');

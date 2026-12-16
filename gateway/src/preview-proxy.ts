@@ -174,8 +174,21 @@ export async function ensurePreviewProxy(projectId: string, targetPort: number):
   if (existing) closePreviewProxy(projectId);
   const proxyPort = await freePort();
   const entry = { projectId, proxyPort, targetPort } as ProxyEntry;
-  entry.server = http.createServer((req, res) => void handle(entry, req, res));
-  entry.server.on('upgrade', (req, socket, head) => handleUpgrade(entry, req, socket, head));
+  entry.server = http.createServer((req, res) => {
+    handle(entry, req, res).catch((error) => {
+      console.error('[preview-proxy] request failed:', (error as Error).message);
+      if (!res.headersSent) res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end();
+    });
+  });
+  entry.server.on('upgrade', (req, socket, head) => {
+    try {
+      handleUpgrade(entry, req, socket, head);
+    } catch (error) {
+      console.error('[preview-proxy] upgrade failed:', (error as Error).message);
+      socket.destroy();
+    }
+  });
   await new Promise<void>((resolve, reject) => {
     entry.server.once('error', reject);
     entry.server.listen(proxyPort, config.bindHost, () => resolve());

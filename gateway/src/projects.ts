@@ -218,7 +218,7 @@ export async function importRepository(
     if (profile.previewScript) await gitOk(dir, ['config', '--local', 'workbench.previewScript', profile.previewScript]);
     const branch = newWorkingBranchName('session');
     await gitOk(dir, ['checkout', '-q', '-b', branch]);
-    log(`Working branch ${branch} created from ${base}. ${base} is never pushed to from the workspace.`);
+    log(`Ready: your own copy, started from GitHub's latest ${base}. Nothing goes to GitHub until you tap Send on the Ship screen.`);
     log(`Detected: ${profile.frameworks.join(', ') || profile.framework}; package manager ${profile.packageManager}${profile.supabase ? '; Supabase backend' : ''}${profile.lovable ? '; built with Lovable' : ''}`);
     for (const note of profile.notes) log(`Note: ${note}`);
 
