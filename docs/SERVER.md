@@ -70,6 +70,7 @@ workbench logs       # last 100 lines of the service and engine logs
 workbench restart | stop | start
 workbench update     # same as Update now in the app
 workbench update-log # follow an update
+workbench passphrase # forgot it? set a new one (signs every device out)
 ```
 
 ## Music

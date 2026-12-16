@@ -181,3 +181,10 @@ body:has(.music-dock) .home-head, body:has(.music-dock) .chat-head, body:has(.mu
 /* GitHub handoff: what still needs sending before switching to Lovable, and when everything is there */
 .sync-hint { margin: 10px 0 0; font-size: 13.5px; font-weight: 600; color: var(--plan); }
 .plate-ok { color: var(--ok); font-weight: 650; white-space: nowrap; }
+
+/* Sign-in help: how to set a new passphrase from the server console */
+.login-forgot { display: block; margin: 12px auto 0; font-size: 14px; }
+.login-help { margin-top: 14px; padding: 12px 14px; border-radius: 12px; background: var(--raised-2); color: var(--text); font-size: 14px; line-height: 1.45; text-align: left; }
+.login-help p { margin: 0 0 8px; }
+.login-help p:last-child { margin-bottom: 0; }
+.login-help pre { margin: 0 0 8px; padding: 8px 10px; border-radius: 8px; background: #121a15; color: #b7ff9e; font-family: var(--mono); font-size: 15px; user-select: all; -webkit-user-select: all; }

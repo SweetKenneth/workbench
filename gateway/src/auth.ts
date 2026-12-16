@@ -11,6 +11,7 @@
  */
 
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { config } from './config.js';
@@ -117,6 +118,21 @@ function cookieHeader(req: IncomingMessage, value: string, maxAgeSeconds: number
   return `${COOKIE}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAgeSeconds}${secure}`;
 }
 
+/** When the passphrase was last set, read again only when owner.json changes (setPassphrase may run in another process) */
+let ownerSetAt: { mtimeMs: number; at: number } | null = null;
+function passphraseSetAt(): number {
+  try {
+    const { mtimeMs } = fs.statSync(ownerFile());
+    if (ownerSetAt?.mtimeMs !== mtimeMs) {
+      const owner = readJsonFile<OwnerRecord | null>(ownerFile(), null);
+      ownerSetAt = { mtimeMs, at: owner ? Date.parse(owner.updatedAt) || 0 : 0 };
+    }
+    return ownerSetAt.at;
+  } catch {
+    return 0;
+  }
+}
+
 export function sessionFromRequest(req: IncomingMessage): { id: string; record: SessionRecord } | null {
   const raw = parseCookies(req.headers.cookie)[COOKIE];
   if (!raw || !/^[A-Za-z0-9_-]{40,60}$/.test(raw)) return null;
@@ -124,7 +140,8 @@ export function sessionFromRequest(req: IncomingMessage): { id: string; record: 
   const record = store()[id];
   if (!record) return null;
   const now = Date.now();
-  if (now - record.lastSeen > IDLE_MS() || now - record.createdAt > ABSOLUTE_MS) {
+  // Sessions from before the passphrase was last set are over, even if this process never restarted
+  if (record.createdAt < passphraseSetAt() || now - record.lastSeen > IDLE_MS() || now - record.createdAt > ABSOLUTE_MS) {
     delete store()[id];
     flushSoon();
     return null;
@@ -201,7 +218,7 @@ export function login(req: IncomingMessage, res: ServerResponse, passphrase: str
   const address = clientAddress(req);
   checkRateLimit(address);
   if (!ownerConfigured()) {
-    throw new HttpError(409, 'No owner passphrase is set. Run `npm run set-passphrase` on the dev machine.', 'not_configured');
+    throw new HttpError(409, 'No owner passphrase is set yet. In the server console type: workbench passphrase', 'not_configured');
   }
   if (typeof passphrase !== 'string' || passphrase.length === 0 || passphrase.length > 512 || !verifyPassphrase(passphrase)) {
     attempts.get(address)?.push(Date.now());

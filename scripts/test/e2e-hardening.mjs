@@ -4,6 +4,7 @@
 //
 //   node scripts/test/e2e-hardening.mjs [gatewayUrl] [projectId]
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import http from 'node:http';
 import net from 'node:net';
 import zlib from 'node:zlib';
@@ -86,6 +87,25 @@ async function main() {
   assert.ok(zlib.gunzipSync(gz.body).equals(plain.body));
   assert.match(String(br.headers.vary), /Accept-Encoding/);
   pass(`the app downloads compressed: ${Math.round(plain.body.length / 1024)} kB of script arrives as ${Math.round(br.body.length / 1024)} kB`);
+
+  // A new passphrase set from the console signs every device out at once, with no restart
+  const DATA = process.env.WB_TEST_DATA_DIR || '/tmp/wbtest/gateway-data';
+  const setPassphrase = (value) => execFileSync('node', ['gateway/dist/scripts/set-passphrase.js'], { input: `${value}\n`, env: { ...process.env, WORKBENCH_DATA_DIR: DATA }, encoding: 'utf8' });
+  assert.equal((await raw('/api/v1/projects', { headers: { Cookie: cookie } })).status, 200);
+  try {
+    setPassphrase('a brand new passphrase 2027');
+    assert.equal((await raw('/api/v1/projects', { headers: { Cookie: cookie } })).status, 401, 'old session is over at once');
+    const signIn = (passphrase) => raw('/api/v1/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: { passphrase } });
+    assert.equal((await signIn(PASS)).status, 401, 'old passphrase refused');
+    const fresh = await signIn('a brand new passphrase 2027');
+    assert.equal(fresh.status, 200, 'new passphrase works');
+    const freshCookie = String(fresh.headers['set-cookie']).split(';')[0];
+    assert.equal((await raw('/api/v1/projects', { headers: { Cookie: freshCookie } })).status, 200);
+  } finally {
+    setPassphrase(PASS);
+  }
+  assert.equal((await raw('/api/v1/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: { passphrase: PASS } })).status, 200);
+  pass('a passphrase reset from the console signs every device out immediately, without a restart');
 
   console.log(`\n${passed} hardening checks passed`);
 }

@@ -451,7 +451,12 @@ case "\${1:-}" in
   signin)  sudo -u $WB_USER -H bash -lc 'claude auth login --claudeai; codex login --device-auth' ;;
   update)  sudo systemctl start --no-block workbench-update.service && echo "Updating in the background. Follow along: workbench update-log" ;;
   update-log) tail -n 40 -f /var/lib/workbench-update/update.log ;;
-  *)       echo "workbench status | logs | restart | stop | start | signin | update | update-log" ;;
+  passphrase)
+    # Stopped first, so no open session can write itself back while the new passphrase is set
+    sudo systemctl stop workbench
+    sudo -u $WB_USER -H bash -lc "cd '$APP/gateway' && npm run --silent set-passphrase"
+    sudo systemctl start workbench && echo "Started. Sign in with the new passphrase on every device." ;;
+  *)       echo "workbench status | logs | restart | stop | start | signin | passphrase | update | update-log" ;;
 esac
 EOF
   chmod 755 /usr/local/bin/workbench
@@ -466,5 +471,6 @@ cat <<EOF
                          (each prints a link and a code; finish both on your phone)
                          or later inside Workbench: Settings > Agents
   Everyday commands:     workbench status | logs | restart | stop | start
+  Forgot the passphrase: workbench passphrase
   Update later:          in the app (Settings > Updates), or here: workbench update
 EOF

@@ -99,8 +99,13 @@ else
 fi
 
 if [ ! -f "$ROOT/data/gateway/owner.json" ]; then
-  say "Set the owner passphrase now"
-  cd "$ROOT/gateway" && npm run --silent set-passphrase
+  if [ -t 0 ]; then
+    say "Set the owner passphrase now"
+    (cd "$ROOT/gateway" && npm run --silent set-passphrase)
+  else
+    # An update from the app runs without a keyboard; say how to set it instead of failing the update
+    echo "No owner passphrase is set yet. Set one from a terminal: workbench passphrase (on a server installed with server-bootstrap.sh), or cd gateway && npm run set-passphrase."
+  fi
 fi
 
 say "Done."

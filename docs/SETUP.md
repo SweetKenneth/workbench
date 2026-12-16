@@ -121,5 +121,5 @@ Tokens are encrypted on the machine with the key in `workbench.env` and never sh
 
 - Update the workspace: `git pull && ./scripts/setup.sh`, then restart the service.
 - Back up: the `data/` folder (projects, settings, audit log, encrypted tokens) and `workbench.env` (the key that decrypts the tokens). Keep them apart.
-- Change the passphrase: `cd gateway && npm run set-passphrase` (signs every device out).
+- Change or reset the passphrase: on a server installed with `server-bootstrap.sh`, type `workbench passphrase` in the console; elsewhere `cd gateway && npm run set-passphrase`. Every device is signed out right away, even while Workbench is running.
 - Lost the phone: Settings > Security > Sign out everywhere from another device, or change the passphrase on the machine.
